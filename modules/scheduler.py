@@ -48,14 +48,16 @@ class DelayScheduler:
         q = self._queues.get(key)
         return (q.qsize() if q else 0) + self._inflight.get(key, 0)
 
-    def schedule(self, key, coro_fn, delay=0, not_before=None) -> str:
-        """Queue `coro_fn` for route `key`. Returns 'queued' or 'dropped'."""
+    def schedule(self, key, coro_fn, delay=0, not_before=None, tag=None) -> str:
+        """Queue `coro_fn` for route `key`. `tag` is ("msg", chat_id, msg_id)
+        or ("album", chat_id, [ids]) so the item can be cancelled when the
+        source message is deleted before it is posted. Returns 'queued' or 'dropped'."""
         try:
             self._loop_time()
         except RuntimeError:
             return "no_loop"
         self._ensure_worker(key)
-        item = (coro_fn, delay, not_before or 0, 1)
+        item = (coro_fn, delay, not_before or 0, 1, tag)
         try:
             self._queues[key].put_nowait(item)
             return "queued"
@@ -78,6 +80,35 @@ class DelayScheduler:
             if dropped:
                 logger.info(f"Cancelled {dropped} queued message(s) for route {key}")
 
+    def cancel_messages(self, key, chat_id, message_ids) -> int:
+        """Drop every queued copy of the given source messages (the source was
+        deleted). An item the worker is already processing is handled by the
+        engine's own deleted-source check right before sending."""
+        q = self._queues.get(key)
+        if not q:
+            return 0
+        wanted = {int(i) for i in message_ids or ()}
+        chat_id = int(chat_id)
+        kept, dropped = [], 0
+        while True:
+            try:
+                item = q.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            tag = item[4]
+            ids = set()
+            if tag and tag[1] == chat_id:
+                ids = {tag[2]} if tag[0] == "msg" else set(tag[2] or ())
+            if ids & wanted:
+                dropped += 1
+            else:
+                kept.append(item)
+        for item in kept:
+            q.put_nowait(item)
+        if dropped:
+            logger.info(f"Cancelled {dropped} queued copy/copies of deleted source message(s) in {key}")
+        return dropped
+
     async def shutdown(self):
         for task in self._workers.values():
             task.cancel()
@@ -95,7 +126,7 @@ class DelayScheduler:
             item = await q.get()
             if item is None:
                 return
-            coro_fn, delay, not_before, attempts = item
+            coro_fn, delay, not_before, attempts, _tag = item
             self._inflight[key] = self._inflight.get(key, 0) + 1
             try:
                 wait = max(float(delay or 0), float(not_before) - self._loop_time(), 0.0)
@@ -106,7 +137,7 @@ class DelayScheduler:
                 if fw.seconds <= MAX_FLOOD_RETRY and attempts < MAX_ATTEMPTS:
                     logger.warning(f"FloodWait {fw.seconds}s on route {key}; re-queued "
                                    f"(attempt {attempts}/{MAX_ATTEMPTS})")
-                    q.put_nowait((coro_fn, delay, self._loop_time() + fw.seconds + FLOOD_PADDING, attempts + 1))
+                    q.put_nowait((coro_fn, delay, self._loop_time() + fw.seconds + FLOOD_PADDING, attempts + 1, _tag))
                 else:
                     logger.error(f"FloodWait {fw.seconds}s on route {key} exceeds the retry "
                                  f"limit; message dropped")

@@ -96,8 +96,9 @@ def _summary(route, stats_totals=None):
         f"🎨 **Style:** " + (", ".join(k for k in ("nolinks", "notext", "bold", "caps") if st.get(k)) or "original"),
         f"🔘 **Buttons:** {len(route.buttons)} custom · source: {route.settings.get('src_buttons', 'keep_links')}",
         f"🖼 **Media replaced:** " + (", ".join(r["media_kind"] for r in route.media_replacements) or "none"),
-        "🔁 **Sync:** " + " ".join(f"{k} {_on(sy.get(k, k in ('edit', 'delete', 'reply', 'reaction')))}"
-                                   for k in ("edit", "delete", "reply", "pin", "reaction")),
+        "🔁 **Sync:** " + " ".join(
+            f"{k} {_on(sy.get(k, _ext.ROUTE_DEFAULTS['sync'][k]))}"
+            for k in ("edit", "delete", "reply", "pin", "reaction")),
     ]
     if stats_totals:
         t = stats_totals
@@ -297,12 +298,13 @@ def sync_view(route):
     s, t = route.source_id, route.target_id
     sy = route.sync
     labels = {"edit": "Edits", "delete": "Deletions", "reply": "Replies", "pin": "Pins", "reaction": "Reactions"}
-    rows = [[_b(f"{_flag(sy.get(k, k in ('edit', 'delete', 'reply', 'reaction')))} {v}", "synctgl", s, t, k)]
+    rows = [[_b(f"{_flag(sy.get(k, _ext.ROUTE_DEFAULTS['sync'][k]))} {v}", "synctgl", s, t, k)]
             for k, v in labels.items()]
     rows.append(_back("🔙 Back to Route", "rt", s, t))
     text = ("🔁 **Synchronization**\n" + _route_header(route) + "\n\n"
             "Mirror what happens to the source message onto its forwarded copy.\n"
-            "_Pins need the UserBot to be an admin with pin rights in the target._")
+            "_Pin mirroring is on by default; it needs the UserBot to be an admin with pin "
+            "rights in the target. Deletions need delete rights._")
     return text, rows
 
 
@@ -693,7 +695,7 @@ async def h_sync_toggle(event, args):
         await event.answer("❌ Unknown sync option", alert=True)
         return
     route = await _load_route(s, t)
-    new = not route.sync.get(key, key in ("edit", "delete", "reply", "reaction"))
+    new = not route.sync.get(key, _ext.ROUTE_DEFAULTS["sync"][key])
     if await events_loop_to_thread(_ext.set_route_settings, s, t, {"sync": {key: new}}):
         route_config.invalidate_route()
         await event.answer(f"{key} sync {'on' if new else 'off'}")

@@ -72,14 +72,18 @@ Route hub  ── ▶️ Resume / ⏸️ Pause, 📊 Statistics
   "conditions": {"urls": "any", "tg_links": "any", "buttons": "any", "caption": "any"},
   "links": {"at": "off", "at_to": "", "web": "off", "web_to": "", "tg": "off", "tg_to": ""},
   "style": {"nolinks": false, "notext": false, "bold": false, "caps": false, "fonts": true},
-  "sync": {"edit": true, "delete": true, "reply": true, "pin": false, "reaction": true}
+  "sync": {"edit": true, "delete": true, "reply": true, "pin": true, "reaction": true}
 }
 ```
+
+* **Synchronization is on by default** for edits, deletions, replies, pins and reactions; each can be turned off per route (🔁 Synchronization). Deletions need delete rights and pins need pin rights for the UserBot in the target; missing rights are logged once per hour per target.
+* **Deleted source messages are never reposted**: if a source message is deleted while its copy is still waiting in a delay / FloodWait queue or being sent, the copy is dropped, and a deletion that arrives before the mapping is written is retried briefly.
+* **Link operations are independent**: Telegram links (`t.me/…`, `telegram.me/…`, `telegram.dog/…`, `tg://…`, with or without `https://`) are only ever touched by the *Telegram links* setting, never by the *Web links* setting — even though Telegram itself tags `https://t.me/…` as a plain URL.
 
 * `src_buttons`: `keep` (URL buttons stay buttons) · `links` (become text links) · `keep_links` (both, original behaviour) · `remove`. The legacy **Inline Buttons** media filter OFF strips source buttons; custom buttons remain (they are a feature of their own).
 * Callback buttons from other bots can never work in a copied message and are dropped.
 * `mode: forward` keeps Telegram's "Forwarded from" header; text changes, buttons and media replacement are not applied in that mode (the engine falls back to copy when a route has any).
-* History cloning and `.clone` need the UserBot to be a member of the source chat; pins need pin rights in the target.
+* History cloning and `.clone` need the UserBot to be a member of the source chat.
 
 ### 0.4 New environment variables
 

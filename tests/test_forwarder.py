@@ -227,7 +227,7 @@ async def test_floodwait_on_one_target_does_not_block_others(sqlite_db, fake_cli
 async def test_delayed_route_goes_through_scheduler(sqlite_db, fake_client, monkeypatch):
     add_route(sqlite_db, delay=30)
     scheduled = []
-    monkeypatch.setattr(scheduler, "schedule", lambda key, job, delay=0, not_before=None:
+    monkeypatch.setattr(scheduler, "schedule", lambda key, job, delay=0, not_before=None, tag=None:
                         scheduled.append((key, delay)) or "queued")
     await deliver(fake_client, FakeMessage(A, "later"))
     assert scheduled == [((A, B), 30)]
@@ -237,7 +237,7 @@ async def test_delayed_route_goes_through_scheduler(sqlite_db, fake_client, monk
 @pytest.mark.asyncio
 async def test_queue_full_drops_and_counts(sqlite_db, fake_client, monkeypatch):
     add_route(sqlite_db, delay=30)
-    monkeypatch.setattr(scheduler, "schedule", lambda key, job, delay=0, not_before=None: "dropped")
+    monkeypatch.setattr(scheduler, "schedule", lambda key, job, delay=0, not_before=None, tag=None: "dropped")
     await deliver(fake_client, FakeMessage(A, "dropped"))
     assert stats.runtime_totals(A, B)[(A, B)]["skipped"] == 1
 

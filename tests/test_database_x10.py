@@ -23,7 +23,7 @@ def test_settings_defaults_are_legacy_behaviour(backend):
     st = ext.get_route_settings(A, B)
     assert st["mode"] == "copy" and st["delay"] == 0 and st["src_buttons"] == "keep_links"
     assert st["keywords"]["need"] == [] and st["senders"]["allow"] == []
-    assert st["sync"] == {"edit": True, "delete": True, "reply": True, "pin": False, "reaction": True}
+    assert st["sync"] == {"edit": True, "delete": True, "reply": True, "pin": True, "reaction": True}
     assert all(v == "off" for k, v in st["links"].items() if not k.endswith("_to"))
 
 
@@ -290,3 +290,28 @@ def test_migration_on_real_original_database(tmp_path, monkeypatch):
     route = route_config.load_route(rules_before[0][0], rules_before[0][1])
     assert route.mode == "copy" and route.delay == 0 and route.settings["src_buttons"] == "keep_links"
     assert route.settings["sync"]["edit"] is True and route.buttons == []
+
+
+def test_pin_default_migration_runs_once(backend, monkeypatch):
+    """Rows saved while pin sync defaulted to off are switched on once; an
+    explicit 'off' chosen afterwards survives restarts."""
+    db, name = backend
+    # simulate a pre-fix row: pin off, no v2 marker
+    ext.set_route_settings(A, B, {"delay": 1, "sync": {"pin": False}})
+    if name == "sqlite":
+        import sqlite3
+        conn = sqlite3.connect(db.DB_PATH)
+        conn.execute("DELETE FROM schema_migrations WHERE version=2")
+        conn.commit(); conn.close()
+        ext.sqlite_migrate()
+        assert ext.get_route_settings(A, B)["sync"]["pin"] is True
+        ext.set_route_settings(A, B, {"sync": {"pin": False}})          # user turns it off again
+        ext.sqlite_migrate()                                            # restart: not touched
+        assert ext.get_route_settings(A, B)["sync"]["pin"] is False
+    else:
+        db.mongo_db.schema_migrations.delete_many({"_id": 2})
+        ext._migrate_pin_default_mongo()
+        assert ext.get_route_settings(A, B)["sync"]["pin"] is True
+        ext.set_route_settings(A, B, {"sync": {"pin": False}})
+        ext._migrate_pin_default_mongo()
+        assert ext.get_route_settings(A, B)["sync"]["pin"] is False

@@ -16,7 +16,7 @@ import re
 from modules.media_types import kind_allowed, kind_of
 
 LINK_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
-TG_LINK_RE = re.compile(r"(t\.me|telegram\.me|tg://)\S*", re.IGNORECASE)
+TG_LINK_RE = re.compile(r"(?:t\.me|telegram\.me|telegram\.dog|tg://)[/\S]*", re.IGNORECASE)
 
 
 def _pattern_for(word: str, case_sensitive: bool, exact: bool):

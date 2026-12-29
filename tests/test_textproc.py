@@ -163,3 +163,55 @@ def test_format_inline_buttons_both_schemas():
         "\n\n[Join](https://t.me/x) | [Dead]"
     assert tp.source_url_buttons(old_url_keyboard([("Old", "https://o.io")])) == [("Old", "https://o.io")]
     assert tp.format_inline_buttons(None) == ""
+
+
+# ─── Issue 3: web and Telegram link replacement are independent ─────────────
+
+TG_FORMS = ["https://t.me/mychannel", "t.me/mychannel", "telegram.me/mychannel",
+            "https://telegram.dog/mychannel", "tg://user?id=12345", "https://t.me/joinchat/AbCdEf"]
+WEB_FORMS = ["https://example.com/page", "http://example.org", "www.example.net/x", "https://telegra.ph/Title-01-01"]
+
+
+@pytest.mark.parametrize("tg", TG_FORMS)
+def test_web_replacement_never_touches_telegram_links(tg):
+    text = f"Join {tg} or https://example.com/page"
+    # Telegram tags https://t.me/... as a plain URL entity — the case that was mis-classified
+    url_entities = [T.MessageEntityUrl(offset=text.find(tg), length=len(tg)),
+                    T.MessageEntityUrl(offset=text.find("https://example.com"), length=23)]
+    for ents in ([], url_entities):
+        out, _ = tp.apply_link_ops(text, ents, {"web": "replace", "web_to": "WEB"})
+        assert tg in out and "WEB" in out, (tg, ents)
+    # "remove web" keeps the Telegram link, "remove tg" removes only it
+    out, _ = tp.apply_link_ops(text, url_entities, {"web": "remove"})
+    assert tg in out and "example.com" not in out
+    out, _ = tp.apply_link_ops(text, url_entities, {"tg": "remove"})
+    assert tg not in out and "https://example.com/page" in out
+
+
+@pytest.mark.parametrize("web", WEB_FORMS)
+def test_telegram_replacement_never_touches_web_links(web):
+    text = f"Join {web} and https://t.me/mychannel"
+    ents = [T.MessageEntityUrl(offset=text.find(web), length=len(web)),
+            T.MessageEntityUrl(offset=text.find("https://t.me"), length=20)]
+    out, _ = tp.apply_link_ops(text, ents, {"tg": "replace", "tg_to": "TG"})
+    assert web in out and "TG" in out
+
+
+def test_link_replacement_independence_matrix():
+    text = "a https://t.me/x b https://w.io/y c"
+    ents = [T.MessageEntityUrl(offset=text.find("https://t.me/x"), length=len("https://t.me/x")),
+            T.MessageEntityUrl(offset=text.find("https://w.io/y"), length=len("https://w.io/y"))]
+    assert tp.link_class("https://t.me/x") == "tg" and tp.link_class("https://w.io/y") == "web"
+    out, _ = tp.apply_link_ops(text, ents, {"web": "replace", "web_to": "W", "tg": "off"})
+    assert out == "a https://t.me/x b W c"
+    out, _ = tp.apply_link_ops(text, ents, {"tg": "replace", "tg_to": "T", "web": "off"})
+    assert out == "a T b https://w.io/y c"
+    out, _ = tp.apply_link_ops(text, ents, {"web": "replace", "web_to": "W", "tg": "replace", "tg_to": "T"})
+    assert out == "a T b W c"
+    out, _ = tp.apply_link_ops(text, ents, {})
+    assert out == text                                          # nothing configured → untouched
+    # text links are classified by where they point, mentions stay a separate class
+    e = [T.MessageEntityTextUrl(offset=0, length=4, url="https://t.me/x"),
+         T.MessageEntityTextUrl(offset=5, length=4, url="https://w.io"),
+         T.MessageEntityMention(offset=10, length=5)]
+    assert [(c) for _, _, c in tp.iter_link_spans("link link @abcd", e)] == ["tg", "web", "at"]

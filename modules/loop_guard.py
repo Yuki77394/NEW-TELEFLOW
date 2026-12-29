@@ -35,7 +35,7 @@ def _prune(now):
     if now - _last_prune < PRUNE_INTERVAL:
         return
     _last_prune = now
-    for store in (_entries, _seen):
+    for store in (_entries, _seen, _deleted):
         for k in [k for k, v in store.items() if v["expiry"] <= now]:
             store.pop(k, None)
 
@@ -66,6 +66,30 @@ def is_duplicate_event(chat_id, message_id) -> bool:
         return True
     _seen[key] = {"expiry": now + SEEN_TTL}
     return False
+
+
+def was_recently_seen(chat_id, message_id) -> bool:
+    """True if the forwarder handled this source message a moment ago
+    (non-destructive lookup; used to decide whether a deletion is worth
+    retrying a mapping lookup for)."""
+    entry = _seen.get((int(chat_id), int(message_id)))
+    return entry is not None and entry["expiry"] > _now()
+
+
+_deleted = {}                  # (chat_id, msg_id) -> expiry
+
+
+def mark_deleted(chat_id, message_ids):
+    """Remember source messages that were deleted, so a copy of them that is
+    still queued (delay / FloodWait) or in flight is never posted."""
+    now = _now()
+    for mid in message_ids or ():
+        _deleted[(int(chat_id), int(mid))] = {"expiry": now + LOOP_GUARD_TTL}
+
+
+def is_deleted(chat_id, message_id) -> bool:
+    entry = _deleted.get((int(chat_id), int(message_id)))
+    return entry is not None and entry["expiry"] > _now()
 
 
 def _fwd_origin(message):
@@ -140,3 +164,4 @@ async def _is_loop_message(chat_id, message) -> bool:
 def clear():
     _entries.clear()
     _seen.clear()
+    _deleted.clear()

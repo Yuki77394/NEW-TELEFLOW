@@ -322,16 +322,23 @@ def md_links_to_entities(text, entities=None):
 
 LINK_CLASSES = ("at", "web", "tg")
 _BARE_LINK = re.compile(
-    r"(https?://\S+|www\.[^\s<]+|tg://\S+|t\.me/\S+|telegram\.me/\S+|@[A-Za-z][A-Za-z0-9_]{3,31})",
+    r"(https?://\S+|www\.[^\s<]+|tg://\S+|t\.me/\S+|telegram\.me/\S+|telegram\.dog/\S+|"
+    r"@[A-Za-z][A-Za-z0-9_]{3,31})",
     re.IGNORECASE)
+# Telegram-link hosts (t.me, telegram.me, telegram.dog, tg://). telegra.me / telesco.pe are
+# Telegraph pages and deliberately NOT Telegram links.
+_TG_HOST = re.compile(r"^(?:https?://(?:www\.)?)?(?:t\.me|telegram\.me|telegram\.dog)(?:/|$)|^tg://", re.IGNORECASE)
 
 
 def link_class(s):
-    s = s or ""
-    low = s.lower()
+    """'at' for @usernames, 'tg' for Telegram links in any supported form, else 'web'.
+
+    Telegram itself tags ``https://t.me/xyz`` as a plain URL entity, so the text
+    (or the target URL of a text link) — never the entity type — decides."""
+    s = (s or "").strip()
     if s.startswith("@"):
         return "at"
-    if low.startswith("tg://") or "t.me/" in low or "telegram.me/" in low:
+    if _TG_HOST.search(s):
         return "tg"
     return "web"
 
@@ -344,9 +351,11 @@ def iter_link_spans(text, entities):
     for e in entities or []:
         cls = None
         if isinstance(e, tl_types.MessageEntityTextUrl):
-            cls = link_class(getattr(e, "url", ""))
+            cls = link_class(getattr(e, "url", ""))          # where the text link points
         elif isinstance(e, tl_types.MessageEntityUrl):
-            cls = "web"
+            # the entity type says "url" — the covered text says whether it is a Telegram link
+            label = text[utf16_to_char(text, e.offset):utf16_to_char(text, e.offset + e.length)]
+            cls = link_class(label)
         elif isinstance(e, tl_types.MessageEntityMention):
             cls = "at"
         if cls:

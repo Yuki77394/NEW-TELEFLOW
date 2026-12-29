@@ -323,6 +323,12 @@ async def process_route_target(client, route, msg, chain, from_queue=False):
     chat_id, target_id = route.source_id, route.target_id
     context = f" (msg {chat_id}:{msg.id})"
 
+    # the source message was deleted while this copy was queued or in flight
+    if loop_guard.is_deleted(chat_id, msg.id):
+        logger.info(f"Msg {msg.id} was deleted in the source; not posting it to {target_id}")
+        stats.record(chat_id, target_id, "skipped")
+        return "skipped"
+
     try:
         try:
             await client.get_entity(target_id)
@@ -401,6 +407,13 @@ async def process_album_target(client, route, messages, chain, from_queue=False)
         route = fresh
     chat_id, target_id = route.source_id, route.target_id
     try:
+        # drop album items deleted in the source while the album was queued
+        alive = [m for m in messages if not loop_guard.is_deleted(chat_id, m.id)]
+        if not alive:
+            logger.info(f"Album from {chat_id} was deleted in the source; not posting it to {target_id}")
+            stats.record(chat_id, target_id, "skipped")
+            return "skipped"
+        messages = alive
         filters = route.media_filters or {}
         text_allowed = bool(filters.get("text", 1))
         caption_msg = next((m for m in reversed(messages) if (m.message or "").strip()), None) \
@@ -487,14 +500,16 @@ def _route_job(client, route, chain, msg=None, messages=None):
     key = (route.source_id, route.target_id)
     if msg is not None:
         job = functools.partial(process_route_target, client, route, msg, chain)
+        tag = ("msg", route.source_id, msg.id)
     else:
         job = functools.partial(process_album_target, client, route, messages, chain)
-    return key, job
+        tag = ("album", route.source_id, [m.id for m in messages])
+    return key, job, tag
 
 
-async def _run_or_schedule(client, route, key, job):
+async def _run_or_schedule(client, route, key, job, tag=None):
     if route.delay > 0 or scheduler.pending(key):
-        result = scheduler.schedule(key, job, delay=route.delay)
+        result = scheduler.schedule(key, job, delay=route.delay, tag=tag)
         if result == "dropped":
             stats.record(route.source_id, route.target_id, "skipped")
         return
@@ -513,8 +528,8 @@ async def dispatch(client, routes, msg, chain):
                         f"chain {chain}; not forwarding msg {msg.id}")
             stats.record(route.source_id, target_id, "skipped")
             continue
-        key, job = _route_job(client, route, chain + [target_id], msg=msg)
-        await _run_or_schedule(client, route, key, job)
+        key, job, tag = _route_job(client, route, chain + [target_id], msg=msg)
+        await _run_or_schedule(client, route, key, job, tag)
 
 
 async def dispatch_album(client, routes, messages, chain):
@@ -524,8 +539,8 @@ async def dispatch_album(client, routes, messages, chain):
         if loop_guard.would_loop(chain, target_id):
             stats.record(route.source_id, target_id, "skipped")
             continue
-        key, job = _route_job(client, route, chain + [target_id], messages=messages)
-        await _run_or_schedule(client, route, key, job)
+        key, job, tag = _route_job(client, route, chain + [target_id], messages=messages)
+        await _run_or_schedule(client, route, key, job, tag)
 
 
 async def process_media_group(client, grouped_id, chat_id):

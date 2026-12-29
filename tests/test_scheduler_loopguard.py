@@ -126,3 +126,30 @@ def test_loop_guard_ttl_prune():
     loop_guard._entries[(B, 1)]["expiry"] = 0
     loop_guard._last_prune = 0
     assert loop_guard.classify(B, FakeMessage(B, msg_id=1)) == ("fresh", [B])
+
+
+@pytest.mark.asyncio
+async def test_scheduler_cancel_messages_keeps_other_items_in_order():
+    s = DelayScheduler(maxsize=10)
+    done = []
+    s.schedule((A, B), lambda: done.append("keep1"), delay=5, tag=("msg", A, 1))
+    s.schedule((A, B), lambda: done.append("drop"), delay=5, tag=("msg", A, 2))
+    s.schedule((A, B), lambda: done.append("album"), delay=5, tag=("album", A, [3, 4]))
+    s.schedule((A, B), lambda: done.append("keep2"), delay=5, tag=("msg", A, 5))
+    assert s.cancel_messages((A, B), A, [2, 4]) == 2                  # single + album member
+    assert s.pending((A, B)) == 2
+    q = s._queues[(A, B)]
+    order = [q.get_nowait()[4][2] for _ in range(2)]
+    assert order == [1, 5]                                             # order preserved
+    await s.shutdown()
+
+
+def test_loop_guard_deleted_and_recently_seen():
+    loop_guard.clear()
+    assert not loop_guard.was_recently_seen(A, 7) and not loop_guard.is_deleted(A, 7)
+    loop_guard.is_duplicate_event(A, 7)
+    assert loop_guard.was_recently_seen(A, 7)
+    loop_guard.mark_deleted(A, [7, 8])
+    assert loop_guard.is_deleted(A, 7) and loop_guard.is_deleted(A, 8) and not loop_guard.is_deleted(A, 9)
+    loop_guard.clear()
+    assert not loop_guard.is_deleted(A, 7)

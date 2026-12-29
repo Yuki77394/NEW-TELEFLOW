@@ -25,7 +25,7 @@ import sqlite3
 from database import database as _db
 from core.logger import logger
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Bounds (also enforced on write so a bad value can never reach the hot path)
 MAX_DELAY = 300            # seconds; keeps the loop-guard TTL meaningful
@@ -70,7 +70,7 @@ ROUTE_DEFAULTS = {
     },
     "sync": {
         "edit": True, "delete": True, "reply": True,
-        "pin": False, "reaction": True,
+        "pin": True, "reaction": True,      # pin mirroring is on by default (needs pin rights in the target)
     },
 }
 
@@ -237,12 +237,51 @@ def sqlite_migrate():
         # original was missing (sync/pin lookups by target).
         c.execute("CREATE INDEX IF NOT EXISTS idx_message_map_target "
                   "ON message_map(target_id, target_msg_id)")
+        # v2: pin sync used to default to off (and never worked); switch stored
+        # routes to the new default once. Runs only when v2 is not recorded yet,
+        # so a pin setting turned off afterwards stays off.
+        cur = c.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+        if (cur[0] or 0) < 2:
+            _migrate_pin_default_sqlite(conn)
         c.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                   (SCHEMA_VERSION, _now()))
         conn.commit()
     finally:
         conn.close()
     logger.info(f"SQLite schema is up to date (migration version {SCHEMA_VERSION}).")
+
+
+def _migrate_pin_default_sqlite(conn):
+    rows = conn.execute("SELECT source_id, target_id, settings FROM route_settings").fetchall()
+    for s_id, t_id, raw in rows:
+        try:
+            cfg = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if not cfg.get("sync", {}).get("pin", True):
+            cfg.setdefault("sync", {})["pin"] = True
+            conn.execute("UPDATE route_settings SET settings=? WHERE source_id=? AND target_id=?",
+                         (json.dumps(cfg, ensure_ascii=False), s_id, t_id))
+
+
+def _migrate_pin_default_mongo():
+    """Same one-time upgrade on MongoDB, recorded in a schema_migrations collection."""
+    try:
+        if _db.mongo_db.schema_migrations.find_one({"_id": 2}):
+            return                                  # already applied
+        _db.mongo_db.schema_migrations.insert_one({"_id": 2, "applied_at": _now()})
+        for doc in _db.mongo_db.route_settings.find({}, {"_id": 0}):
+            try:
+                cfg = json.loads(doc.get("settings") or "{}")
+            except ValueError:
+                continue
+            if not cfg.get("sync", {}).get("pin", True):
+                cfg.setdefault("sync", {})["pin"] = True
+                _db.mongo_db.route_settings.update_one(
+                    {"source_id": doc["source_id"], "target_id": doc["target_id"]},
+                    {"$set": {"settings": json.dumps(cfg, ensure_ascii=False), "updated_at": _now()}})
+    except Exception as e:
+        logger.error(f"MongoDB pin-default migration failed: {e}", exc_info=True)
 
 
 def ensure_mongo_indexes():
@@ -260,6 +299,7 @@ def ensure_mongo_indexes():
         mdb.history_jobs.create_index("id", unique=True)
         mdb.route_stats.create_index([("source_id", 1), ("target_id", 1), ("day", 1)], unique=True)
         mdb.message_map.create_index([("target_id", 1), ("target_msg_id", 1)])
+        _migrate_pin_default_mongo()
     except Exception as e:
         logger.error(f"MongoDB index creation failed: {e}", exc_info=True)
 

@@ -101,7 +101,7 @@ Status legend — **Integrated**: implemented, wired into the engine and the das
 | Edit sync with transforms, header/footer, buttons rebuilt, media change | buttons stripped | partial | `modules/sync.py` | Integrated | `test_edit_sync_*` |
 | Delete sync, multiple targets, mapping cleanup, partial failure | yes | yes | `modules/sync.py` | Integrated | `test_delete_sync_multiple_targets_and_cleanup` |
 | Reply sync | yes (always) | yes | toggle `sync.reply` | Integrated | `test_reply_mapping_and_sync_reply_toggle` |
-| Pin / unpin / unpin-all sync | none | best effort | `pin_sync_handler` (opt-in) | Integrated | `test_pin_sync_with_toggle_and_unpin_all` |
+| Pin / unpin / unpin-all sync | none | best effort | `pin_sync_handler` (on by default, per-route toggle) | Integrated | `test_pin_sync_new_pin_unpin_and_unpin_all` |
 | Reaction sync incl. custom emoji, toggle | emoji only | — | `reaction_sync_handler` | Integrated | `test_reaction_sync_standard_and_custom` |
 | Message mapping integrity | PK per target | per rule | unchanged schema + reverse index | Integrated | migration test |
 
@@ -232,4 +232,17 @@ Security checks covered: unauthorized callback/message rejection (owner + super 
 
 **Rollback:** restore the previous release and, if desired, the backup taken in step 1. The X10 tables/columns can stay (the old code ignores them); see §4 for explicit removal.
 
-**After upgrading:** open the Assistant Bot → 🛣️ Routes & Settings. Existing routes appear with their original behaviour (copy mode, no delay, source buttons kept + linked, all sync toggles as before, pins off). Configure new features per route as needed.
+**After upgrading:** open the Assistant Bot → 🛣️ Routes & Settings. Existing routes appear with their original behaviour (copy mode, no delay, source buttons kept + linked); edit/delete/reply/reaction sync stay on and **pin mirroring is now on by default** (migration v2, see §8). Configure new features per route as needed.
+
+
+---
+
+## 8. Bug-fix release (sync and link replacement)
+
+| # | Issue | Root cause | Fix | Files |
+|---|---|---|---|---|
+| 1 | Deleted source message not deleted in the target | The plain path worked when a mapping existed, but (a) a copy still waiting in a delay / FloodWait queue was posted *after* the delete event and could never be deleted, (b) a deletion arriving before the off-loop mapping write was written found no mapping and was dropped, (c) albums were deleted one API call per item, and (d) the original deployment's log shows `modules.sync` once failed to import (`events.MessageReaction`), which silently disabled all sync handlers. | Deleted source ids are remembered (`loop_guard.mark_deleted`) and checked right before any send; queued copies are cancelled (`scheduler.cancel_messages`); the mapping lookup is retried briefly for messages the forwarder just handled; albums are deleted in one batched request per target; permission errors are logged once per hour per target with an actionable reason; optional Telethon names import defensively so one missing class cannot disable the module. | `modules/sync.py`, `modules/loop_guard.py`, `modules/scheduler.py`, `modules/forwarder.py` |
+| 2 | Source pin not mirrored | (a) Pin sync was opt-in (default off); (b) Telethon reports `unpin=True` **also for new pins** (`unpin = not pin`), so a new pin was executed as an *unpin*; (c) the pinned ids live in a private attribute (`_pin_ids`), so a single unpin was treated as *unpin all*. | A pin is recognised by the "pinned a message" service message, unpins by the raw update; ids are read from `_pin_ids`/`pin_ids`; pin sync defaults to on with a one-time migration (v2) that switches stored routes to the new default — an explicit "off" chosen afterwards is kept. | `modules/sync.py`, `database/extensions.py`, `assistant/x10_dashboard.py` |
+| 3 | Web-link replacement also replaced Telegram links | Telegram tags `https://t.me/…` as a plain URL entity; the classifier assigned every URL entity to "web" without looking at the covered text. | URL entities are classified by the text they cover (text links by their target URL); `telegram.dog` added; `telegra.ph` stays a web link. The three classes (`@mentions`, web, Telegram) are processed independently. | `modules/textproc.py`, `modules/filters.py` |
+
+Tests added/updated for this release: 20 (`tests/test_sync.py`, `tests/test_textproc.py`, `tests/test_database_x10.py`, `tests/test_scheduler_loopguard.py`, `tests/test_forwarder.py`). Pin and delete tests now build their events with Telethon's own `events.ChatAction.build()` / `events.MessageDeleted.build()` so the test cannot assume a different event semantics than the library produces. Suite: **140 passed**.
