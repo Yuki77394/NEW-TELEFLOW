@@ -18,9 +18,8 @@ State dict format:
   }
 """
 
-import re
 from telethon import events, Button
-from assistant.menu import is_bot_owner, MAIN_MENU_TEXT, MAIN_MENU_BUTTONS
+from assistant.menu import is_bot_owner, MAIN_MENU_BUTTONS
 from database.database import (
     add_replacement, add_regex_rule,
     get_regex_rules, is_regex_enabled,
@@ -28,7 +27,8 @@ from database.database import (
     add_forward_rule
 )
 from modules.forwarder import serialize_entities
-from core.logger import logger
+from modules import route_config
+from core import safe_regex
 
 # Shared conversation state (user_id → state dict)
 conversations: dict = {}
@@ -193,6 +193,7 @@ def register(bot_client):
             return
 
         step = state.get("step")
+        route_config.invalidate_route()
 
         # ══════════════════════════════════════════════════════════════════
         # JOIN wizard
@@ -361,13 +362,12 @@ def register(bot_client):
             )
 
         elif step == "regex_pat":
-            # Validate pattern
-            try:
-                re.compile(text)
-            except re.error as rx_err:
+            # Validate pattern (compile + catastrophic-backtracking guard)
+            ok, err = safe_regex.validate_pattern(text)
+            if not ok:
                 await event.respond(
                     f"❌ **Invalid regex pattern:** `{text}`\n"
-                    f"Error: `{rx_err}`\n\n"
+                    f"Error: `{err}`\n\n"
                     "_Fix it and try again, or /cancel._"
                 )
                 return

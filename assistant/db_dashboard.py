@@ -74,7 +74,12 @@ async def show_db_overview(event):
         f"🎛️ **Media Filters:** `{mf_count}`\n"
         f"🗺️ **Message Map:** `{mm_count}`\n"
         f"⚙️ **Chat Settings:** `{cs_count}`\n"
-        "━━━━━━━━━━━━━━━━━━━"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"🛣️ **Route Settings:** `{x10_counts['route_settings']}`\n"
+        f"🔘 **Custom Buttons:** `{x10_counts['custom_buttons']}`\n"
+        f"🖼️ **Media Replacements:** `{x10_counts['media_replacements']}`\n"
+        f"📥 **History Jobs:** `{x10_counts['history_jobs']}`\n"
+        f"📊 **Stats (days):** `{x10_counts['route_stats']}`"
     )
 
     buttons = [
@@ -281,7 +286,6 @@ async def do_db_backup(event):
     """Export all MongoDB collections as JSON and send to Saved Messages."""
     await event.edit("⏳ **Backup ban raha hai...**\n_Please wait..._")
 
-    from core.client import client
     import json, datetime, os
 
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -295,6 +299,8 @@ async def do_db_backup(event):
             for col in collections:
                 docs = list(mongo_db[col].find({}, {"_id": 0}))
                 backup_data[col] = docs
+            from database import extensions as _ext
+            backup_data.update(_ext.export_x10_collections())
 
             backup_path = f"data/mongo_backup_{timestamp}.json"
             with open(backup_path, "w", encoding="utf-8") as f:
@@ -307,11 +313,26 @@ async def do_db_backup(event):
                 + "\n".join(f"• `{k}`: {len(v)} records" for k, v in backup_data.items())
             )
         else:
-            # SQLite backup
-            import shutil
-            backup_path = f"data/sqlite_backup_{timestamp}.db"
-            shutil.copy2(DB_PATH, backup_path)
-            caption = f"📦 **SQLite Backup**\n🕐 `{timestamp}`"
+            # SQLite backup: a JSON export (legacy + X10 collections, every column)
+            # so a restore works on either backend, exactly like the MongoDB export.
+            import sqlite3
+            from database import extensions as _ext
+            backup_data = {}
+            conn = sqlite3.connect(DB_PATH, timeout=5)
+            try:
+                for table in ["forwards", "super_users", "replacements", "header_footer",
+                              "regex_rules", "media_filters", "chat_settings", "message_map"]:
+                    cur = conn.execute(f"SELECT * FROM {table}")
+                    keys = [d[0] for d in cur.description]
+                    backup_data[table] = [dict(zip(keys, row)) for row in cur.fetchall()]
+            finally:
+                conn.close()
+            backup_data.update(_ext.export_x10_collections())
+            backup_path = f"data/sqlite_backup_{timestamp}.json"
+            with open(backup_path, "w", encoding="utf-8") as f:
+                json.dump(backup_data, f, ensure_ascii=False, indent=2, default=str)
+            caption = (f"📦 **SQLite Backup**\n🕐 `{timestamp}`\n\n"
+                       + "\n".join(f"• `{k}`: {len(v)} records" for k, v in backup_data.items()))
 
         # Send to the user who clicked the button via Assistant Bot
         await event.client.send_file(event.sender_id, backup_path, caption=caption, force_document=True)
@@ -359,20 +380,18 @@ async def _run_daily_backup(bot_client):
         else:
             import sqlite3
             conn = sqlite3.connect(DB_PATH, timeout=5)
-            c = conn.cursor()
-            def _fetch(table, cols):
-                c.execute(f"SELECT {cols} FROM {table}")
-                keys = [d[0] for d in c.description]
-                return [dict(zip(keys, row)) for row in c.fetchall()]
-            backup_data["forwards"]      = _fetch("forwards", "source_id,target_id,is_active")
-            backup_data["super_users"]   = _fetch("super_users", "user_id")
-            backup_data["replacements"]  = _fetch("replacements", "source_id,target_id,find_text,replace_text")
-            backup_data["header_footer"] = _fetch("header_footer", "source_id,target_id,header,footer")
-            backup_data["regex_rules"]   = _fetch("regex_rules", "source_id,rule_name,pattern,replacement")
-            backup_data["media_filters"] = _fetch("media_filters", "source_id,target_id,text,sticker,photo,audio,video,gif,inline_btn")
-            backup_data["chat_settings"] = _fetch("chat_settings", "source_id,regex_enabled")
-            backup_data["message_map"]   = _fetch("message_map", "source_id,source_msg_id,target_id,target_msg_id")
-            conn.close()
+            try:
+                # SELECT * keeps the entity columns the old export dropped
+                for table in ["forwards", "super_users", "replacements", "header_footer",
+                              "regex_rules", "media_filters", "chat_settings", "message_map"]:
+                    cur = conn.execute(f"SELECT * FROM {table}")
+                    keys = [d[0] for d in cur.description]
+                    backup_data[table] = [dict(zip(keys, row)) for row in cur.fetchall()]
+            finally:
+                conn.close()
+
+        from database import extensions as _ext
+        backup_data.update(_ext.export_x10_collections())
 
         backup_path = os.path.join(os.path.dirname(DB_PATH), f"daily_backup_{timestamp}.json")
         with open(backup_path, "w", encoding="utf-8") as f:

@@ -11,7 +11,95 @@ Welcome to the official documentation for **TeleFlow**, a modular, high-performa
 4. [UserBot Commands Reference](#4-userbot-commands-reference)
 5. [Interactive Assistant Bot UI Guide](#5-interactive-assistant-bot-ui-guide)
 6. [Advanced Feature Deep Dives](#6-advanced-feature-deep-dives)
+0. [X10 Enhancements](#0-x10-enhancements-this-release)
 7. [Database Schema Definition](#7-database-schema-definition)
+
+
+---
+
+## 0. X10 Enhancements (this release)
+
+This release integrates the useful capabilities of the *forward-main* reference
+project into TeleFlow's own architecture (Telethon UserBot + Assistant Bot,
+SQLite/MongoDB). Nothing from the reference project's account-pool, Aiogram or
+subscription infrastructure was brought over. The full audit, file list,
+migration notes, measurements and test results are in **[INTEGRATION_REPORT.md](INTEGRATION_REPORT.md)**.
+
+### 0.1 Where things live
+
+| Capability | Module |
+|---|---|
+| Route configuration cache (one load per route instead of ~7 queries per target per message) | `modules/route_config.py` |
+| Keyword / sender / presence filters | `modules/filters.py` |
+| Precise media kinds | `modules/media_types.py` |
+| Entity-aware text pipeline: link ops, bold, small caps, fonts, `[label](url)` | `modules/textproc.py` |
+| Regex guard (validation + hard timeout) | `core/safe_regex.py` |
+| Delayed per-route queues, FloodWait re-queue | `modules/scheduler.py` |
+| Loop prevention with origin chains (chain routing works, cycles are cut) | `modules/loop_guard.py` |
+| Media replacement via Saved Messages | `modules/media_replace.py` |
+| History cloning (resumable jobs) | `modules/history_clone.py` |
+| Statistics (buffered, flushed to `route_stats`) | `modules/stats.py` |
+| New tables / settings storage (SQLite + MongoDB) | `database/extensions.py` |
+| Dashboard sections + wizards | `assistant/x10_dashboard.py`, `assistant/x10_conversation.py` |
+| Command-line equivalents | `commands/routes.py` |
+
+### 0.2 Dashboard map
+
+**/start → 🛣️ Routes & Settings** → tap a route:
+
+```
+Route hub  ── ▶️ Resume / ⏸️ Pause, 📊 Statistics
+ ├─ 🚦 Forwarding        mode (copy / native forward) · source buttons mode · delay
+ ├─ 🔎 Filters           media types (13 kinds) · keywords · senders · conditions (urls / tg links / buttons / caption)
+ ├─ ✏️ Text & Formatting @mentions / web / Telegram links keep-remove-replace · remove links · remove text · bold · small caps · fonts
+ │                        + the original Replacements / Regex / Header-Footer screens
+ ├─ 🔘 Buttons           custom destination buttons (add / edit / delete / reorder) · source-button mode
+ ├─ 🔁 Synchronization   edits · deletions · replies · pins · reactions
+ ├─ 🖼️ Media Replace     per kind: set file / preview / remove
+ ├─ 📥 History Cloning   start (count) · progress · stop · resume · error report
+ └─ 📋 Duplicate · 🔄 Reset · 🗑️ Delete (confirmed)
+```
+
+**/start → 📈 Statistics** — totals, success rate and per-route figures for 7 / 30 / 365 days.
+
+### 0.3 Route settings (defaults = the original behaviour)
+
+```json
+{
+  "mode": "copy", "delay": 0, "src_buttons": "keep_links",
+  "keywords": {"need": [], "block": [], "need_mode": "any", "case_sensitive": false, "exact": false},
+  "senders": {"allow": [], "block": []},
+  "conditions": {"urls": "any", "tg_links": "any", "buttons": "any", "caption": "any"},
+  "links": {"at": "off", "at_to": "", "web": "off", "web_to": "", "tg": "off", "tg_to": ""},
+  "style": {"nolinks": false, "notext": false, "bold": false, "caps": false, "fonts": true},
+  "sync": {"edit": true, "delete": true, "reply": true, "pin": false, "reaction": true}
+}
+```
+
+* `src_buttons`: `keep` (URL buttons stay buttons) · `links` (become text links) · `keep_links` (both, original behaviour) · `remove`. The legacy **Inline Buttons** media filter OFF strips source buttons; custom buttons remain (they are a feature of their own).
+* Callback buttons from other bots can never work in a copied message and are dropped.
+* `mode: forward` keeps Telegram's "Forwarded from" header; text changes, buttons and media replacement are not applied in that mode (the engine falls back to copy when a route has any).
+* History cloning and `.clone` need the UserBot to be a member of the source chat; pins need pin rights in the target.
+
+### 0.4 New environment variables
+
+None are required. Optional tuning constants live in code (`modules/scheduler.py: ROUTE_QUEUE_SIZE`,
+`database/extensions.py: MAX_DELAY / MAX_CLONE / MAX_BUTTONS`, `core/safe_regex.py: REGEX_TIMEOUT`).
+
+### 0.5 New database objects (additive only)
+
+| Table / collection | Purpose | Key |
+|---|---|---|
+| `route_settings` | one JSON document per route (section 0.3) | (`source_id`, `target_id`) |
+| `custom_buttons` | destination inline URL buttons | `id`; indexed by route + position |
+| `media_replacements` | replacement file per route and media kind (Saved-Messages message id) | (`source_id`, `target_id`, `media_kind`) |
+| `history_jobs` | history-copy jobs with the pending-id checkpoint | `id` |
+| `route_stats` | sent / failed / skipped per route per day | (`source_id`, `target_id`, `day`) |
+| `schema_migrations` | SQLite migration version | `version` |
+| `media_filters` columns | `document`, `voice`, `video_note`, `poll`, `contact`, `location` (default 1 = allowed) | — |
+| `message_map` index | reverse lookup by (`target_id`, `target_msg_id`) | — |
+
+On MongoDB the same names are collections; integer ids come from a `counters` collection. The migration runs automatically at startup, is idempotent, and never drops or rewrites existing rows (verified against the database shipped with the original archive).
 
 ---
 
@@ -190,7 +278,7 @@ Clicking a source chat and selecting a configured target opens the **Forwarding 
 4.  **Media Filters**: Open the custom 7-toggle media filter screen.
 5.  **Delete Target Link**: Instantly destroy the target link.
 
-### 5.3 7-Toggle Media Filters Menu
+### 5.3 Media Filters Menu (13 toggles)
 This screen lets you toggle ON (🟢) or OFF (🔴) what content gets sent to this specific target:
 *   **Text 🟢/🔴**: Text-only messages.
 *   **Sticker 🟢/🔴**: Sticker forwards.

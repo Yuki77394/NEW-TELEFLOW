@@ -120,6 +120,19 @@ def _create_sqlite_schema():
         pass
     conn.close()
 
+    # WAL lets the forwarding hot path read while a write is in flight. It is a
+    # journal-mode pragma only (fully reversible, no data is rewritten).
+    try:
+        wal = sqlite3.connect(DB_PATH)
+        wal.execute("PRAGMA journal_mode=WAL")
+        wal.close()
+    except Exception:
+        pass
+
+    # X10 extension tables / columns / indexes (additive + idempotent).
+    from database import extensions
+    extensions.sqlite_migrate()
+
 
 def init_db():
     """Initializes database. Uses MongoDB if MONGO_URI is set (required), otherwise SQLite."""
@@ -153,6 +166,11 @@ def init_db():
             mongo_db.regex_rules.create_index([("source_id", 1), ("rule_name", 1)], unique=True)
             mongo_db.media_filters.create_index([("source_id", 1), ("target_id", 1)], unique=True)
 
+            # X10 collections (route settings, buttons, media replacement,
+            # history jobs, statistics) — additive, idempotent.
+            from database import extensions
+            extensions.ensure_mongo_indexes()
+
             # One-time migration from SQLite (only if SQLite file exists with old data)
             migrate_sqlite_to_mongodb()
             return  # ← MongoDB active, SQLite file is NOT created
@@ -180,10 +198,11 @@ def get_db_status():
         return "SQLite (Local File)", "Local Latency (~0 ms)"
 
 
-# Valid TeleFlow backup collection names
+# Valid TeleFlow backup collection names (legacy + X10 extension collections)
 _BACKUP_COLLECTIONS = [
     "forwards", "super_users", "replacements", "header_footer",
-    "regex_rules", "media_filters", "chat_settings", "message_map"
+    "regex_rules", "media_filters", "chat_settings", "message_map",
+    "route_settings", "custom_buttons", "media_replacements", "history_jobs", "route_stats",
 ]
 
 def restore_db_from_json(backup_data: dict) -> dict:
@@ -192,6 +211,10 @@ def restore_db_from_json(backup_data: dict) -> dict:
     Clears all existing data and rebuilds from backup.
     Returns a report: {collection_name: restored_count, ...}
     Raises ValueError if backup_data is not a valid TeleFlow backup.
+
+    Backward compatible: a backup made by an older TeleFlow (without the X10
+    collections) still restores; X10 collections are only touched when the
+    backup actually contains them, so an old backup never wipes newer data.
     """
     # ── Validate ──────────────────────────────────────────────────────────────
     if not isinstance(backup_data, dict):
@@ -207,7 +230,9 @@ def restore_db_from_json(backup_data: dict) -> dict:
 
     if is_mongo_active:
         # ── MongoDB Restore ───────────────────────────────────────────────────
-        for col in _BACKUP_COLLECTIONS:
+        # Legacy collections only; X10 collections are restored below and only
+        # when the backup actually contains them (an old backup must not wipe them).
+        for col in _BACKUP_COLLECTIONS[:8]:
             rows = backup_data.get(col, [])
             # Clear collection
             mongo_db[col].delete_many({})
@@ -280,14 +305,17 @@ def restore_db_from_json(backup_data: dict) -> dict:
                 )
             report["regex_rules"] = len(rows)
 
-            # media_filters
+            # media_filters (new X10 kinds default to 1 when absent from an old backup)
             rows = backup_data.get("media_filters", [])
             c.execute("DELETE FROM media_filters")
             for r in rows:
                 c.execute(
-                    "INSERT OR IGNORE INTO media_filters (source_id, target_id, text, sticker, photo, audio, video, gif, inline_btn) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO media_filters (source_id, target_id, text, sticker, photo, audio, video, gif, inline_btn, "
+                    "document, voice, video_note, poll, contact, location) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (r["source_id"], r["target_id"], r.get("text",1), r.get("sticker",1),
-                     r.get("photo",1), r.get("audio",1), r.get("video",1), r.get("gif",1), r.get("inline_btn",1))
+                     r.get("photo",1), r.get("audio",1), r.get("video",1), r.get("gif",1), r.get("inline_btn",1),
+                     r.get("document",1), r.get("voice",1), r.get("video_note",1),
+                     r.get("poll",1), r.get("contact",1), r.get("location",1))
                 )
             report["media_filters"] = len(rows)
 
@@ -306,6 +334,9 @@ def restore_db_from_json(backup_data: dict) -> dict:
         finally:
             conn.close()
 
+    # X10 extension collections (only those present in the backup are replaced)
+    from database import extensions
+    report.update(extensions.restore_x10_collections(backup_data))
     return report
 
 def migrate_sqlite_to_mongodb():
@@ -419,19 +450,27 @@ def migrate_sqlite_to_mongodb():
                         upsert=True
                     )
 
-        # 7. media_filters
+        # 7. media_filters (X10 kinds are read only when the SQLite file has them)
         if mongo_db.media_filters.count_documents({}) == 0:
-            sqlite_cursor.execute("SELECT source_id, target_id, text, sticker, photo, audio, video, gif, inline_btn FROM media_filters")
+            try:
+                sqlite_cursor.execute("SELECT source_id, target_id, text, sticker, photo, audio, video, gif, inline_btn, "
+                                      "document, voice, video_note, poll, contact, location FROM media_filters")
+                extra_kinds = True
+            except Exception:
+                sqlite_cursor.execute("SELECT source_id, target_id, text, sticker, photo, audio, video, gif, inline_btn FROM media_filters")
+                extra_kinds = False
             rows = sqlite_cursor.fetchall()
             if rows:
                 logger.info("Migrating media filters from SQLite to MongoDB...")
                 for r in rows:
+                    doc = {"text": r[2], "sticker": r[3], "photo": r[4],
+                           "audio": r[5], "video": r[6], "gif": r[7], "inline_btn": r[8]}
+                    if extra_kinds:
+                        doc.update({"document": r[9], "voice": r[10], "video_note": r[11],
+                                    "poll": r[12], "contact": r[13], "location": r[14]})
                     mongo_db.media_filters.update_one(
                         {"source_id": r[0], "target_id": r[1]},
-                        {"$set": {
-                            "text": r[2], "sticker": r[3], "photo": r[4], 
-                            "audio": r[5], "video": r[6], "gif": r[7], "inline_btn": r[8]
-                        }},
+                        {"$set": doc},
                         upsert=True
                     )
         
@@ -1054,7 +1093,10 @@ def is_regex_enabled(source_id: int) -> bool:
 
 # ─── MEDIA FILTERS ────────────────────────────────────────────────────────────
 
-MEDIA_FILTER_COLUMNS = ["text", "sticker", "photo", "audio", "video", "gif", "inline_btn"]
+# Legacy 7 kinds first (column order of the original table), then the X10 kinds.
+# Every kind defaults to 1 (allowed), which is exactly the legacy behaviour.
+MEDIA_FILTER_COLUMNS = ["text", "sticker", "photo", "audio", "video", "gif", "inline_btn",
+                        "document", "voice", "video_note", "poll", "contact", "location"]
 
 def get_media_filters(source_id: int, target_id: int) -> dict:
     """Returns dict of media filter states for a source→target link.
@@ -1073,8 +1115,8 @@ def get_media_filters(source_id: int, target_id: int) -> dict:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                "SELECT text, sticker, photo, audio, video, gif, inline_btn "
-                "FROM media_filters WHERE source_id = ? AND target_id = ?",
+                "SELECT " + ", ".join(MEDIA_FILTER_COLUMNS) +
+                " FROM media_filters WHERE source_id = ? AND target_id = ?",
                 (source_id, target_id)
             )
             row = cursor.fetchone()

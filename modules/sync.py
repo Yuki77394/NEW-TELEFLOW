@@ -1,16 +1,44 @@
+"""
+modules/sync.py
+───────────────
+Synchronization of source activity onto the forwarded copies:
+
+  * edits      – text / caption edits with the route's transformations and
+                 buttons re-applied, media replacement detected;
+  * deletions  – delete the mapped copies (per target), clean the mapping;
+  * pins       – pin / unpin / unpin-all mirrored (opt-in, needs rights);
+  * reactions  – mirror the source reaction set (emoji + custom emoji).
+
+Every action respects the route's ``sync`` toggles and never raises into the
+event loop. A message without a mapping is skipped silently.
+"""
 from telethon import events
-from telethon.errors import MessageNotModifiedError
-from telethon.tl.types import UpdateMessageReactions, ReactionEmoji
-from telethon.tl.functions.messages import SendReactionRequest
-from database.database import (
-    get_targets_for_source, get_mapped_message, delete_message_map,
-    get_replacements, get_header_footer,
-    is_regex_enabled, get_regex_rules,
-    get_media_filters
+from telethon.errors import (
+    MessageNotModifiedError, MessageIdInvalidError, MessageDeleteForbiddenError,
+    ChatAdminRequiredError, FloodWaitError, ReactionInvalidError,
 )
+from telethon.tl.types import UpdateMessageReactions, ReactionEmoji, ReactionCustomEmoji
+from telethon.tl.functions.messages import SendReactionRequest
+
+from database.database import get_mapped_message, delete_message_map
 from core.logger import logger
-from modules.forwarder import format_inline_buttons, apply_text_transformations
-import re
+from core.db_async import db_call
+from modules import route_config
+from modules.forwarder import build_buttons, build_message_text, _parse_mode
+from modules.media_types import is_real_media
+
+
+
+def _peer_id(peer):
+    """Raw update peer → TeleFlow chat id."""
+    if hasattr(peer, "channel_id"):
+        return int(f"-100{peer.channel_id}")
+    if hasattr(peer, "chat_id"):
+        return -int(peer.chat_id)
+    if hasattr(peer, "user_id"):
+        return int(peer.user_id)
+    return None
+
 
 def register(client):
     # ─── EDIT SYNC ────────────────────────────────────────────────────────────
@@ -19,78 +47,52 @@ def register(client):
         chat_id = event.chat_id
         if not chat_id:
             return
-
-        logger.info(f"Received edit event: msg_id={event.id}, chat_id={chat_id}")
-        targets = get_targets_for_source(chat_id)
-        if not targets:
-            logger.info(f"No active forward rules found for source chat: {chat_id}")
+        routes = await route_config.cache.routes_for_source_async(chat_id)
+        if not routes:
             return
 
-        for target_id in targets:
-            target_msg_id = get_mapped_message(chat_id, event.id, target_id)
-            if not target_msg_id:
-                logger.info(f"No message mapping found in DB for source message {event.id} (chat {chat_id}) to target {target_id}")
+        msg = event.message
+        for route in routes:
+            if not route.sync.get("edit", True):
                 continue
-
-
+            target_id = route.target_id
             try:
-                # Get current raw message text/caption and its formatting entities
-                original_text = event.message.message or ""
-                original_entities = event.message.entities or []
+                target_msg_id = await db_call(get_mapped_message, chat_id, event.id, target_id)
+                if not target_msg_id:
+                    logger.debug(f"No mapping for edited message {event.id} → {target_id}")
+                    continue
 
-                # Fetch config and transformations details
-                replacements = get_replacements(chat_id, target_id)
-                regex_active = is_regex_enabled(chat_id) and bool(get_regex_rules(chat_id))
-                regex_rules = get_regex_rules(chat_id) if is_regex_enabled(chat_id) else []
+                kind = "text" if not is_real_media(msg) else "media"
+                buttons_rows, buttons_text = build_buttons(route, msg)
+                text, ents = await build_message_text(route, msg, buttons_text)
 
-                # Fetch media filters for the target link
-                filters = get_media_filters(chat_id, target_id)
-                btn_allowed = filters.get("inline_btn", 1)
+                # Media change detection: Telegram lets an edited message swap
+                # its media (e.g. a new photo). Compare with the current copy.
+                file_arg = None
+                if is_real_media(msg):
+                    try:
+                        current = await client.get_messages(target_id, ids=target_msg_id)
+                        cur_media = getattr(current, "media", None)
+                        if _media_id(cur_media) != _media_id(msg.media):
+                            file_arg = msg.media
+                    except Exception as e:
+                        logger.debug(f"Could not compare media for edit sync: {e}")
 
-                # Append Inline Buttons as text links if filter is ON
-                has_inline_buttons = bool(event.message.reply_markup)
-                buttons_text = ""
-                if has_inline_buttons and btn_allowed:
-                    buttons_text = format_inline_buttons(event.message.reply_markup)
-
-                # Fetch Header & Footer
-                header, footer, header_ents_json, footer_ents_json = get_header_footer(chat_id, target_id)
-
-                # Transform text and shift formatting entities correctly
-                transformed_text, entities_to_send = apply_text_transformations(
-                    original_text, original_entities,
-                    replacements, regex_active,
-                    is_regex_enabled(chat_id), regex_rules,
-                    header, footer, buttons_text,
-                    chat_id, event.id,
-                    header_entities_json=header_ents_json,
-                    footer_entities_json=footer_ents_json
+                await client.edit_message(
+                    target_id, target_msg_id, text,
+                    formatting_entities=ents, parse_mode=_parse_mode(ents),
+                    buttons=buttons_rows, **({"file": file_arg} if file_arg is not None else {}),
                 )
-
-                # Update target message text or caption preserving entities
-                # Set parse_mode logic same as copy_message:
-                # - entities present -> parse_mode=None (don't double-parse, preserve premium emoji)
-                # - entities absent  -> parse_mode='md' (so **bold**/__italic__ render correctly)
-                parse_mode = None if entities_to_send else 'md'
-                await event.client.edit_message(
-                    target_id,
-                    target_msg_id,
-                    transformed_text,
-                    formatting_entities=entities_to_send,
-                    parse_mode=parse_mode,
-                    buttons=None
-                )
-                logger.info(f"Edited synced message {event.id} in target {target_id}")
+                logger.info(f"Synced edit of message {event.id} to {target_id}")
             except MessageNotModifiedError:
-                logger.debug(
-                    f"Skipped no-op edit sync for message {event.id} "
-                    f"(text unchanged, likely triggered by reaction/metadata update)."
-                )
+                logger.debug(f"Skipped no-op edit sync for message {event.id}")
+            except MessageIdInvalidError:
+                logger.warning(f"Mapped message {target_msg_id} in {target_id} no longer exists; "
+                               f"dropping mapping")
+                await db_call(delete_message_map, chat_id, event.id)
             except Exception as e:
-                logger.error(
-                    f"Failed to sync edit for message {event.id} "
-                    f"from {chat_id} to {target_id}: {e}"
-                )
+                logger.error(f"Failed to sync edit for message {event.id} to {target_id}: "
+                             f"{type(e).__name__}: {e}")
 
     # ─── DELETE SYNC ──────────────────────────────────────────────────────────
     @client.on(events.MessageDeleted)
@@ -98,81 +100,135 @@ def register(client):
         chat_id = event.chat_id
         if not chat_id:
             return
-
-        targets = get_targets_for_source(chat_id)
-        if not targets:
+        routes = await route_config.cache.routes_for_source_async(chat_id)
+        if not routes:
             return
 
         for deleted_id in event.deleted_ids:
-            for target_id in targets:
-                target_msg_id = get_mapped_message(chat_id, deleted_id, target_id)
-                if not target_msg_id:
+            for route in routes:
+                if not route.sync.get("delete", True):
                     continue
-
+                target_id = route.target_id
                 try:
-                    await event.client.delete_messages(target_id, target_msg_id)
-                    logger.info(f"Deleted synced message {deleted_id} in target {target_id}")
+                    target_msg_id = await db_call(get_mapped_message, chat_id, deleted_id, target_id)
+                    if not target_msg_id:
+                        continue
+                    await client.delete_messages(target_id, target_msg_id)
+                    logger.info(f"Deleted synced message {deleted_id} in {target_id}")
+                except MessageDeleteForbiddenError:
+                    logger.warning(f"Cannot delete mapped message in {target_id}: permission denied")
+                except MessageIdInvalidError:
+                    logger.debug(f"Mapped message for {deleted_id} already gone in {target_id}")
                 except Exception as e:
-                    logger.error(
-                        f"Failed to sync delete for message {deleted_id} "
-                        f"from {chat_id} to {target_id}: {e}"
-                    )
+                    logger.error(f"Failed to sync delete for message {deleted_id} to {target_id}: "
+                                 f"{type(e).__name__}: {e}")
+            # clean the mapping regardless of per-target outcomes
+            await db_call(delete_message_map, chat_id, deleted_id)
 
-            # Clean up mapping from DB
-            delete_message_map(chat_id, deleted_id)
+    # ─── PIN SYNC ─────────────────────────────────────────────────────────────
+    @client.on(events.ChatAction)
+    async def pin_sync_handler(event):
+        is_pin = bool(getattr(event, "new_pin", False))
+        is_unpin = bool(getattr(event, "unpin", False))
+        if not is_pin and not is_unpin:
+            return
+        chat_id = _peer_id(getattr(event, "chat_peer", None)) or getattr(event, "chat_id", None)
+        if not chat_id:
+            return
+        routes = [r for r in await route_config.cache.routes_for_source_async(chat_id)
+                  if r.sync.get("pin", False)]
+        if not routes:
+            return
 
-    # ─── REACTION SYNC (via raw updates) ─────────────────────────────────────
+        pin_ids = list(getattr(event, "pin_ids", None) or [])
+        action_message = getattr(event, "action_message", None)
+        if action_message is not None and getattr(action_message, "reply_to_msg_id", None):
+            pin_ids.append(action_message.reply_to_msg_id)
+
+        for route in routes:
+            target_id = route.target_id
+            try:
+                if is_unpin and not pin_ids:
+                    # "unpin all" in the source → unpin everything downstream
+                    await client.unpin_message(target_id)
+                    logger.info(f"Unpinned all in {target_id} (source unpin-all)")
+                    continue
+                for pid in pin_ids:
+                    mapped = await db_call(get_mapped_message, chat_id, pid, target_id)
+                    if not mapped:
+                        continue
+                    if is_pin:
+                        await client.pin_message(target_id, mapped, notify=False)
+                    else:
+                        await client.unpin_message(target_id, mapped)
+                    logger.info(f"{'Pinned' if is_pin else 'Unpinned'} mapped message {mapped} "
+                                f"in {target_id}")
+            except ChatAdminRequiredError:
+                logger.warning(f"Pin sync skipped for {target_id}: UserBot lacks admin rights "
+                               f"to pin there")
+            except MessageIdInvalidError:
+                logger.debug(f"Pinned message mapping missing in {target_id}")
+            except Exception as e:
+                logger.error(f"Pin sync failed for {target_id}: {type(e).__name__}: {e}")
+
+    # ─── REACTION SYNC (via raw updates) ──────────────────────────────────────
     @client.on(events.Raw(types=UpdateMessageReactions))
     async def reaction_sync_handler(update):
         try:
-            peer = update.peer
-            chat_id = getattr(peer, "channel_id", None) or getattr(peer, "chat_id", None) or getattr(peer, "user_id", None)
+            chat_id = _peer_id(update.peer)
             if chat_id is None:
                 return
-
-            # Telethon raw peer IDs need the -100 prefix for channels/supergroups
-            if hasattr(peer, "channel_id"):
-                chat_id = int(f"-100{peer.channel_id}")
-            elif hasattr(peer, "chat_id"):
-                chat_id = -peer.chat_id
-
             source_msg_id = update.msg_id
         except Exception as e:
-            logger.error(f"Failed to parse reaction update peer/msg_id: {e}")
+            logger.error(f"Failed to parse reaction update: {e}")
             return
 
-        targets = get_targets_for_source(chat_id)
-        if not targets:
+        routes = [r for r in await route_config.cache.routes_for_source_async(chat_id)
+                  if r.sync.get("reaction", True)]
+        if not routes:
             return
 
-        # Build reaction list from the update's current aggregated reactions
         reactions = []
         try:
             for rc in (update.reactions.results or []):
-                if isinstance(rc.reaction, type(rc.reaction)) and hasattr(rc.reaction, "emoticon"):
-                    reactions.append(ReactionEmoji(emoticon=rc.reaction.emoticon))
+                r = rc.reaction
+                if isinstance(r, ReactionEmoji):
+                    reactions.append(ReactionEmoji(emoticon=r.emoticon))
+                elif isinstance(r, ReactionCustomEmoji):
+                    reactions.append(ReactionCustomEmoji(document_id=r.document_id))
         except Exception as e:
             logger.error(f"Failed to parse reaction list for msg {source_msg_id}: {e}")
             return
 
-        for target_id in targets:
-            target_msg_id = get_mapped_message(chat_id, source_msg_id, target_id)
-            if not target_msg_id:
-                continue
-
+        for route in routes:
+            target_id = route.target_id
             try:
+                target_msg_id = await db_call(get_mapped_message, chat_id, source_msg_id, target_id)
+                if not target_msg_id:
+                    continue
+                # Mirror the source set as the UserBot's own reactions. An empty
+                # set clears them, exactly as the source shows none.
                 await client(SendReactionRequest(
-                    peer=target_id,
-                    msg_id=target_msg_id,
-                    reaction=reactions if reactions else None
-                ))
-                logger.info(
-                    f"Synced reaction for msg {source_msg_id}: "
-                    f"{chat_id} → {target_id}"
-                )
+                    peer=target_id, msg_id=target_msg_id,
+                    reaction=reactions[:3] if reactions else None))
+                logger.debug(f"Synced reactions for msg {source_msg_id} → {target_id}")
+            except ReactionInvalidError:
+                logger.debug(f"Reaction not available in {target_id}; skipped")
+            except FloodWaitError as fw:
+                logger.warning(f"FloodWait {fw.seconds}s while syncing reactions to {target_id}; skipped")
             except Exception as e:
-                logger.error(
-                    f"Failed to sync reaction for msg {source_msg_id} "
-                    f"from {chat_id} to {target_id}: {e}"
-                )
+                logger.error(f"Failed to sync reaction for msg {source_msg_id} to {target_id}: "
+                             f"{type(e).__name__}: {e}")
 
+
+def _media_id(media):
+    """Stable identity of a media object for change detection."""
+    if media is None:
+        return None
+    doc = getattr(media, "document", None)
+    if doc is not None:
+        return ("doc", getattr(doc, "id", None))
+    photo = getattr(media, "photo", None)
+    if photo is not None:
+        return ("photo", getattr(photo, "id", None))
+    return type(media).__name__

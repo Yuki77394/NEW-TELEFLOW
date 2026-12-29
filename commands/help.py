@@ -47,6 +47,16 @@ def register(client):
             "• `/header <src> <tgt> <text>` - Prepend text on forward\n"
             "• `/footer <src> <tgt> <text>` - Append text on forward\n"
             "• `/clearheader` / `/clearfooter <src> <tgt>` - Clear them\n\n"
+
+            "🛣️ **Routes (X10)**\n"
+            "• `/pause <src> <tgt>` / `/resume <src> <tgt>` - Pause/resume a route\n"
+            "• `/mode <src> <tgt> copy|forward` - Re-send copy vs. native forward\n"
+            "• `/delay <src> <tgt> <seconds>` - Posting delay (0–300)\n"
+            "• `/clone <src> <tgt> <count>` - Copy recent history through the route\n"
+            "• `/stats [days]` - Sent / failed / skipped per route\n\n"
+            "💡 *Keyword & sender filters, link operations, custom buttons, media "
+            "replacement, synchronization toggles and history cloning are configured "
+            "with inline buttons in the Assistant Bot: **🛣️ Routes & Settings**.*\n"
         )
         
         if is_user_owner:

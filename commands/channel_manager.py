@@ -4,6 +4,7 @@ from telethon import events
 from core.permissions import authorized_only
 from core.utils import respond, edit_or_reply
 from database.database import add_forward_rule, remove_forward_rule, get_forward_rules
+from modules import route_config
 
 async def resolve_chat(client, chat_input):
     """Resolves a username or ID into a signed integer peer ID.
@@ -64,6 +65,7 @@ def register(client):
             return
             
         success = add_forward_rule(source_id, target_id)
+        route_config.invalidate_route()
         if success:
             from database.database import init_media_filters
             init_media_filters(source_id, target_id)
@@ -97,6 +99,7 @@ def register(client):
                 return
                 
         success = remove_forward_rule(source_id, target_id)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(status_msg, 
                 f"🗑️ **Forwarding Rule Removed!**\n"

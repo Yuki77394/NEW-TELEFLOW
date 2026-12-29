@@ -9,7 +9,8 @@ from database.database import (
 )
 from commands.channel_manager import resolve_chat
 from modules.forwarder import serialize_entities
-import re
+from modules import route_config
+from core import safe_regex
 
 def register(client):
     # ─── REPLACEMENTS COMMANDS ────────────────────────────────────────────────
@@ -49,6 +50,7 @@ def register(client):
             return
 
         success = add_replacement(source_id, None, find_text, replace_text, rep_ent_json)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(
                 status_msg,
@@ -75,6 +77,7 @@ def register(client):
             return
             
         success = remove_replacement(source_id, None, find_text)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(status_msg, f"🗑️ **Replacement rule removed for `{source_id}` (Find: `{find_text}`).**", event)
         else:
@@ -142,6 +145,7 @@ def register(client):
         _, footer, _, footer_ents_json = get_header_footer(source_id, target_id)
 
         success = set_header_footer(source_id, target_id, header_text, footer, h_ent_json, footer_ents_json)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(
                 status_msg,
@@ -170,6 +174,7 @@ def register(client):
         _, footer, _, footer_ents_json = get_header_footer(source_id, target_id)
 
         success = set_header_footer(source_id, target_id, None, footer, None, footer_ents_json)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(status_msg, f"🗑️ **Header cleared for forward link `{source_id}` ➡️ `{target_id}`.**", event)
         else:
@@ -212,6 +217,7 @@ def register(client):
         header, _, header_ents_json, _ = get_header_footer(source_id, target_id)
 
         success = set_header_footer(source_id, target_id, header, footer_text, header_ents_json, f_ent_json)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(
                 status_msg,
@@ -240,6 +246,7 @@ def register(client):
         header, _, header_ents_json, _ = get_header_footer(source_id, target_id)
 
         success = set_header_footer(source_id, target_id, header, None, header_ents_json, None)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(status_msg, f"🗑️ **Footer cleared for forward link `{source_id}` ➡️ `{target_id}`.**", event)
         else:
@@ -256,11 +263,10 @@ def register(client):
         pattern     = event.pattern_match.group(3).strip()
         replacement = event.pattern_match.group(4).strip()
 
-        # Validate pattern first
-        try:
-            re.compile(pattern)
-        except re.error as rx_err:
-            await respond(event, f"❌ **Invalid regex pattern:** `{pattern}`\nError: `{rx_err}`")
+        # Validate pattern first (compile + catastrophic-backtracking guard)
+        ok, err = safe_regex.validate_pattern(pattern)
+        if not ok:
+            await respond(event, f"❌ **Invalid regex pattern:** `{pattern}`\nError: `{err}`")
             return
 
         status_msg = await respond(event, "🔄 *Resolving source chat...*")
@@ -272,6 +278,7 @@ def register(client):
             return
 
         success = add_regex_rule(source_id, rule_name, pattern, replacement)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(
                 status_msg,
@@ -300,6 +307,7 @@ def register(client):
             return
 
         success = remove_regex_rule(source_id, rule_name)
+        route_config.invalidate_route()
         if success:
             await edit_or_reply(status_msg, f"🗑️ **Regex rule `{rule_name}` deleted for `{source_id}`.**", event)
         else:
@@ -353,6 +361,7 @@ def register(client):
             return
 
         set_regex_enabled(source_id, True)
+        route_config.invalidate_route()
         rules_count = len(get_regex_rules(source_id))
         await edit_or_reply(
             status_msg,
@@ -377,6 +386,7 @@ def register(client):
             return
 
         set_regex_enabled(source_id, False)
+        route_config.invalidate_route()
         await edit_or_reply(
             status_msg,
             f"🔴 **Regex DISABLED for `{source_id}`.**\n"

@@ -5,13 +5,15 @@ from telethon import events, Button
 from assistant.menu import is_bot_owner, MAIN_MENU_TEXT, MAIN_MENU_BUTTONS
 from database.database import (
     get_forward_rules, remove_forward_rule,
-    get_replacements, remove_replacement, add_replacement,
+    get_replacements, remove_replacement,
     get_regex_rules, remove_regex_rule,
     is_regex_enabled, set_regex_enabled,
     get_header_footer, set_header_footer,
     get_target_specific_replacements
 )
 from core.logger import logger
+from modules import route_config
+from core.permissions import is_owner
 import config
 
 
@@ -432,6 +434,9 @@ def register(bot_client):
                 pass
         except Exception as e:
             logger.error(f"Unhandled exception on callback_handler: {e}", exc_info=True)
+        finally:
+            # any dashboard action may have changed route configuration
+            route_config.invalidate_route()
 
     async def process_callback(event):
         if not await is_bot_owner(event):
@@ -439,6 +444,14 @@ def register(bot_client):
             return
 
         data = event.data  # bytes
+
+        # Super-user management is reserved for the owner (matches /add_user,
+        # /remove_user which were already owner-only). Previously any super
+        # user could promote others through this menu.
+        if data in (b"menu:super_users", b"su_add_start") or data.startswith(b"su_remove:"):
+            if not await is_owner(event):
+                await event.answer("⚠️ Only the owner can manage Super Users!", alert=True)
+                return
 
         # ── Main menu ──────────────────────────────────────────────────────
         if data == b"menu:back":

@@ -1,17 +1,26 @@
 from telethon import Button
-from database.database import get_media_filters, set_media_filter
-from core.logger import logger
+from database.database import get_media_filters
 
-# Human-readable labels and icons for each media type
+# Human-readable labels and icons for each media type (legacy 7 + X10 kinds)
 MEDIA_TYPE_META = {
-    "text":       ("📝 Text",           "text"),
-    "sticker":    ("🎭 Sticker",        "sticker"),
-    "photo":      ("🖼️ Photo",          "photo"),
-    "audio":      ("🎵 Audio",          "audio"),
-    "video":      ("🎬 Video",          "video"),
-    "gif":        ("🎞️ GIF",            "gif"),
-    "inline_btn": ("🔘 Inline Buttons", "inline_btn"),
+    "text":        ("📝 Text",            "text"),
+    "sticker":     ("🎭 Sticker",         "sticker"),
+    "photo":       ("🖼️ Photo",           "photo"),
+    "audio":       ("🎵 Audio",           "audio"),
+    "video":       ("🎬 Video",           "video"),
+    "gif":         ("🎞️ GIF",             "gif"),
+    "inline_btn":  ("🔘 Inline Buttons",  "inline_btn"),
+    "document":    ("📄 Document",        "document"),
+    "voice":       ("🎙️ Voice",           "voice"),
+    "video_note":  ("⭕ Round Video",     "video_note"),
+    "poll":        ("📊 Poll",            "poll"),
+    "contact":     ("👤 Contact",         "contact"),
+    "location":    ("📍 Location",        "location"),
 }
+
+# Display order: legacy kinds first (unchanged), then the new kinds
+TYPE_ORDER = ["text", "sticker", "photo", "audio", "video", "gif", "inline_btn",
+              "document", "voice", "video_note", "poll", "contact", "location"]
 
 
 async def show_media_filters(event, source_id: int, target_id: int):
@@ -31,7 +40,7 @@ async def show_media_filters(event, source_id: int, target_id: int):
         f"Toggle which message types get forwarded.\n"
         f"🟢 **ON** = forward this type  |  🔴 **OFF** = skip/drop\n\n"
         f"_If media is OFF but Text is ON → only caption is sent._\n"
-        f"_If Inline Buttons is OFF → buttons are stripped from message._"
+        f"_If Inline Buttons is OFF → the source's buttons are stripped._"
     )
 
     buttons = _build_filter_buttons(filters, source_id, target_id)
@@ -39,13 +48,11 @@ async def show_media_filters(event, source_id: int, target_id: int):
 
 
 def _build_filter_buttons(filters: dict, source_id: int, target_id: int):
-    """Build 2-per-row toggle button layout for all 7 media types."""
+    """Build 2-per-row toggle button layout for all media types."""
     row = []
     all_buttons = []
 
-    type_order = ["text", "sticker", "photo", "audio", "video", "gif", "inline_btn"]
-
-    for mtype in type_order:
+    for mtype in TYPE_ORDER:
         label, _ = MEDIA_TYPE_META[mtype]
         state = filters.get(mtype, 1)
         icon = "🟢" if state else "🔴"
@@ -58,9 +65,9 @@ def _build_filter_buttons(filters: dict, source_id: int, target_id: int):
             all_buttons.append(row)
             row = []
 
-    # Append any leftover single button (inline_btn is the 7th — odd one out)
     if row:
         all_buttons.append(row)
 
-    all_buttons.append([Button.inline("🔙 Back", f"target_detail:{source_id}:{target_id}".encode())])
+    all_buttons.append([Button.inline("🔙 Filters (X10)", f"x10:flt:{source_id}:{target_id}".encode())])
+    all_buttons.append([Button.inline("🔙 Link Details", f"target_detail:{source_id}:{target_id}".encode())])
     return all_buttons

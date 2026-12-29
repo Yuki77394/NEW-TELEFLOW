@@ -2,3 +2,6 @@ telethon>=1.35.0
 python-dotenv>=1.0.1
 pymongo>=4.6.0
 dnspython>=2.6.0
+# X10: hard timeout for user-supplied regex patterns (protects the event loop
+# from catastrophic backtracking). Pure Python, no system dependencies.
+regex>=2024.4.16

@@ -1,5 +1,4 @@
 from telethon import events, Button
-import config
 from core.logger import logger
 from core.permissions import is_authorized
 
@@ -15,6 +14,10 @@ MAIN_MENU_TEXT = (
 )
 
 MAIN_MENU_BUTTONS = [
+    [
+        Button.inline("🛣️ Routes & Settings", b"x10:routes:0"),
+        Button.inline("📈 Statistics",        b"x10:statsall:7"),
+    ],
     [
         Button.inline("📢 Manage Chats",     b"menu:chats_src"),
         Button.inline("🚪 Join Chat",        b"menu:join"),

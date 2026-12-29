@@ -1,1031 +1,603 @@
-from copy import deepcopy
-import json
+"""
+modules/forwarder.py
+─────────────────────
+TeleFlow's live forwarding engine (UserBot side).
 
-from telethon import events
-from telethon.tl.types import (
-    MessageMediaWebPage,
-    MessageEntityCustomEmoji
-)
+Pipeline for every new message in a source chat:
+
+  classify origin (loop guard with chain tracking) → load cached routes →
+  per-route filters (media kind, keywords, sender, conditions) → text
+  pipeline (replacements, guarded regex, link ops, header/footer, buttons,
+  style) → send (copy or native forward, media replacement, custom buttons,
+  reply mapping) → message map + statistics.
+
+Design rules honoured here:
+  * zero-delay routes never touch a queue (identical latency to the original);
+  * a FloodWait on one target re-queues only that item and never blocks the
+    other targets of the same message;
+  * no media download/upload on the copy path (file references are reused,
+    refreshed once on expiry);
+  * every failure is logged with a reason and counted, never raised into the
+    event loop.
+"""
+import functools
+
+from telethon import events, Button
+from telethon.tl.types import ReplyInlineMarkup
 from telethon.errors import (
     ChatAdminRequiredError, ChatWriteForbiddenError, FloodWaitError,
-    UserBannedInChannelError, ChannelPrivateError, UserNotParticipantError
+    UserBannedInChannelError, ChannelPrivateError, UserNotParticipantError,
 )
-from database.database import (
-    get_targets_for_source, get_replacements, get_header_footer,
-    save_message_map, get_mapped_message,
-    is_regex_enabled, get_regex_rules,
-    get_media_filters
-)
+from database.database import get_mapped_message, save_message_map
 from core.logger import logger
-from telethon.extensions import markdown
-from telethon.tl import types as tl_types
+from core import safe_regex
+from core.db_async import db_call
+from modules import loop_guard, route_config, stats
+from modules.scheduler import scheduler, FLOOD_PADDING
+from modules.filters import evaluate as evaluate_filters
+from modules.media_types import (
+    kind_of, is_real_media, supports_caption, kind_allowed, RESENDABLE_KINDS,
+)
+from modules.media_replace import (
+    pick_replacement, resolve_media, outgoing_kind, REF_ERRORS,
+    invalidate as invalidate_replacement,
+)
+from modules.textproc import (  # noqa: F401 — re-exported for backward compatibility
+    utf16_len, iter_url_buttons, utf16_offset, shift_entities, serialize_entities, deserialize_entities,
+    apply_replace_with_entities, apply_regex_with_entities, apply_text_transformations,
+    build_outgoing_text, format_inline_buttons, source_url_buttons, _button_url,
+)
+
 import asyncio
-import re
 
 import config
 from modules.auto_react import react_to_sent_message
 
-# ─── Media Group Buffer ───────────────────────────────────────────────────────
-# grouped_id -> {"messages": [...], "timer_task": asyncio.Task, "chat_id": int}
+# Legacy aliases — other modules import these names from here
+_loop_guard = loop_guard._entries
+_LOOP_GUARD_TTL = loop_guard.LOOP_GUARD_TTL
+_mark_forwarded_message = loop_guard._mark_forwarded_message
+_is_loop_message = loop_guard._is_loop_message
+
+# ─── Media group buffer (bounded) ───────────────────────────────────────────
+# grouped_id -> {"messages": [...], "timer_task": Task, "chat_id": int}
 _media_group_buffer = {}
-# Messages created by this forwarding pipeline are remembered temporarily so
-# reverse source/target configurations cannot create an infinite A -> B -> A loop.
-# Key: (chat_id, message_id). Value: monotonic expiry timestamp.
-_loop_guard = {}
-# (target_chat_id, generated_message_id) -> expiry
-# Stores the messages actually created by this forwarding pipeline.
-_LOOP_GUARD_TTL = 600  # 10 minutes
-_loop_guard_lock = asyncio.Lock()
+_GROUP_WAIT_SECONDS = 1.5       # assembly window, measured from the FIRST item
+_GROUP_MAX_ITEMS = 10           # Telegram's album limit
+CAPTION_MAX = 1024              # Telegram caption limit (UTF-16 units)
+MAX_FLOOD_RETRY = 120           # seconds; longer FloodWaits are dropped, not slept
 
 
-async def _mark_forwarded_message(chat_id, message_id, origin_chat_id=None, origin_message_id=None):
-    """Remember a generated message and, when available, its source/origin."""
-    if not chat_id or not message_id:
-        return
-    now = asyncio.get_running_loop().time()
-    async with _loop_guard_lock:
-        expired = [k for k, entry in _loop_guard.items() if entry.get("expiry", 0) <= now]
-        for k in expired:
-            _loop_guard.pop(k, None)
-        _loop_guard[(int(chat_id), int(message_id))] = {
-            "expiry": now + _LOOP_GUARD_TTL,
-            "origin": (
-                int(origin_chat_id), int(origin_message_id)
-            ) if origin_chat_id and origin_message_id else None,
-        }
+# ─── Buttons ────────────────────────────────────────────────────────────────
+
+def _source_markup_rows(message):
+    """Rows of URL-only buttons from the source message. Callback / webview
+    buttons belong to the source bot and cannot function when copied, so they
+    are dropped rather than rendered dead."""
+    markup = getattr(message, "reply_markup", None)
+    if not isinstance(markup, ReplyInlineMarkup):
+        return []
+    rows = []
+    for row in getattr(markup, "rows", None) or []:
+        urls = []
+        for b in getattr(row, "buttons", None) or []:
+            url = _button_url(b)
+            if url:
+                urls.append(Button.url(getattr(b, "text", None) or "link", url))
+        if urls:
+            rows.append(urls)
+    return rows
 
 
-async def _is_loop_message(chat_id, message):
-    """Detect a message produced by this pipeline, including forwarded copies."""
-    if not chat_id or not message or not message.id:
-        return False
+def build_buttons(route, message):
+    """(keyboard_rows_or_None, buttons_text) for a destination message.
 
-    now = asyncio.get_running_loop().time()
-    exact_key = (int(chat_id), int(message.id))
-
-    # Telegram may create a NEW message ID when our generated message is
-    # forwarded back. Therefore exact-ID matching alone is not sufficient.
-    fwd_from = getattr(message, "fwd_from", None)
-    fwd_source_chat = None
-    fwd_source_msg = None
-
-    if fwd_from:
-        fwd_source_msg = getattr(fwd_from, "channel_post", None)
-        if fwd_source_msg is None:
-            fwd_source_msg = getattr(fwd_from, "saved_from_msg_id", None)
-        peer = getattr(fwd_from, "from_id", None)
-        if peer is not None:
-            # PeerChannel.channel_id / PeerChat.chat_id / PeerUser.user_id
-            fwd_source_chat = getattr(peer, "channel_id", None)
-            if fwd_source_chat is None:
-                fwd_source_chat = getattr(peer, "chat_id", None)
-            if fwd_source_chat is None:
-                fwd_source_chat = getattr(peer, "user_id", None)
-            if fwd_source_chat is not None:
-                # Channel IDs are represented as positive IDs by Telethon in
-                # PeerChannel; event.chat_id uses the -100... form.
-                fwd_source_chat = int(fwd_source_chat)
-                if fwd_source_chat > 0:
-                    fwd_source_chat = -1000000000000 - fwd_source_chat
-
-    async with _loop_guard_lock:
-        expired = [k for k, entry in _loop_guard.items()
-                   if entry.get("expiry", 0) <= now]
-        for k in expired:
-            _loop_guard.pop(k, None)
-
-        # 1) Exact generated message.
-        if exact_key in _loop_guard:
-            return True
-
-        # 2) A generated message was forwarded back to us. Telegram gives the
-        # forwarded message a new ID, so follow its (source chat, source msg ID)
-        # back into our short-lived generation map.
-        if fwd_source_chat is not None and fwd_source_msg is not None:
-            generated_key = (int(fwd_source_chat), int(fwd_source_msg))
-            if generated_key in _loop_guard:
-                return True
-
-        # 3) Native Telegram forwarding of an original A message back into A.
-        # The forward header itself says the original source is this same chat.
-        # This is the cleanest protection against A -> B -> A when B uses
-        # Telegram's native forward operation.
-        current_chat = int(chat_id)
-        if fwd_source_chat == current_chat:
-            return True
-
-    return False
+    Honours the legacy ``inline_btn`` media filter (OFF = strip everything) and
+    the per-route ``src_buttons`` mode:
+      keep        – keep the source URL buttons as buttons
+      links       – strip buttons, append them as text links
+      keep_links  – both (the original TeleFlow behaviour; default)
+      remove      – drop the source buttons entirely
+    Custom destination buttons are always appended below, two per row."""
+    filters = route.media_filters or {}
+    inline_on = bool(filters.get("inline_btn", 1))
+    mode = (route.settings or {}).get("src_buttons", "keep_links") if inline_on else "remove"
+    rows, buttons_text = [], ""
+    if mode in ("keep", "keep_links"):
+        rows.extend(_source_markup_rows(message))
+    if mode in ("links", "keep_links"):
+        buttons_text = format_inline_buttons(getattr(message, "reply_markup", None))
+    custom = [b for b in (route.buttons or []) if b.get("enabled", 1)]
+    for i in range(0, len(custom), 2):
+        rows.append([Button.url(str(b["label"])[:64], b["url"]) for b in custom[i:i + 2]])
+    return (rows or None), buttons_text.lstrip("\n")
 
 
-# Seconds to wait for remaining group messages before processing
-_GROUP_WAIT_SECONDS = 1.5
+# ─── Text pipeline ──────────────────────────────────────────────────────────
+
+def _guarded_regex_runner(text, entities, rules):
+    out, ents, timed_out = safe_regex.run_regex_rules_sync(text, entities, rules)
+    if timed_out:
+        logger.error("Regex processing timed out for a message; it was sent without regex")
+    return out, ents
 
 
-def utf16_len(s):
-    """
-    Telegram entity offsets/lengths are counted in UTF-16 code units,
-    NOT Python codepoints. Emojis (incl. premium custom emoji placeholders)
-    and other chars outside the BMP take 2 UTF-16 units but only 1 Python
-    char. Using plain len() here was the main reason premium emoji
-    entities were getting misaligned and silently dropped by Telegram.
-    """
-    if not s:
-        return 0
-    return len(s.encode("utf-16-le")) // 2
+async def build_message_text(route, message, buttons_text):
+    """Final (text, entities) for a destination message."""
+    filters = route.media_filters or {}
+    text_allowed = bool(filters.get("text", 1))
+    st = route.settings or {}
+    text, ents = build_outgoing_text(
+        message.message or "", message.entities or [],
+        replacements=route.replacements,
+        regex_rules=route.regex_rules if route.regex_active else (),
+        header=route.header, footer=route.footer,
+        header_entities_json=route.header_ents_json,
+        footer_entities_json=route.footer_ents_json,
+        buttons_text=buttons_text if text_allowed else "",
+        links_cfg=st.get("links", {}),
+        style_cfg=st.get("style", {}),
+        regex_runner=_guarded_regex_runner,
+    )
+    if not text_allowed:
+        text, ents = "", None
+    return text, ents
+
+
+# ─── Sending ────────────────────────────────────────────────────────────────
+
+def _parse_mode(entities):
+    return None if entities else 'md'
+
+
+async def _refresh_source_media(client, chat_id, msg):
+    try:
+        msgs = await client.get_messages(chat_id, ids=msg.id)
+        m = msgs[0] if isinstance(msgs, list) else msgs
+        return getattr(m, "media", None)
+    except Exception as e:
+        logger.warning(f"Could not refresh source media for msg {msg.id}: {e}")
+        return None
+
+
+async def _forward(client, target_id, msg, chat_id):
+    """Native forward (keeps the "Forwarded from" header). Returns a Message."""
+    res = await client.forward_messages(target_id, msg, from_peer=chat_id)
+    if isinstance(res, list):
+        return res[0] if res else None
+    return res
+
+
+async def _send_file(client, target_id, msg, chat_id, media, caption, cap_ents,
+                     reply_to, buttons, replacement=None):
+    """send_file with one controlled retry when Telegram's file reference expired."""
+    try:
+        return await client.send_file(target_id, file=media, caption=caption,
+                                      formatting_entities=cap_ents, parse_mode=_parse_mode(cap_ents),
+                                      reply_to=reply_to, buttons=buttons)
+    except REF_ERRORS:
+        logger.warning(f"File reference expired for msg {msg.id}; refreshing and retrying once")
+    if replacement is not None:
+        invalidate_replacement(replacement["saved_msg_id"])
+        fresh = await resolve_media(client, replacement["saved_msg_id"])
+    else:
+        fresh = await _refresh_source_media(client, chat_id, msg)
+    if fresh is None:
+        raise RuntimeError("file reference expired and could not be refreshed")
+    return await client.send_file(target_id, file=fresh, caption=caption,
+                                  formatting_entities=cap_ents, parse_mode=_parse_mode(cap_ents),
+                                  reply_to=reply_to, buttons=buttons)
+
+
+async def send_copy(client, route, msg, kind, text, ents, reply_to, buttons_rows):
+    """Copy one message to the route target.
+
+    Returns the sent Message, ``(media_message, caption_message)`` when a caption
+    was too long for Telegram and had to travel as a separate message, or None
+    when there is nothing to send (text disabled and no media)."""
+    target_id, chat_id = route.target_id, route.source_id
+    filters = route.media_filters or {}
+    text_allowed = bool(filters.get("text", 1))
+    media_allowed = kind_allowed(kind, filters) if kind != "text" else False
+    caption = text if text_allowed else ""
+    cap_ents = ents if text_allowed else None
+
+    if is_real_media(msg) and media_allowed:
+        media = msg.media
+        capless = not supports_caption(kind)
+        replacement = None
+
+        if kind in RESENDABLE_KINDS:
+            replacement = pick_replacement(route, kind)
+            if replacement is not None:
+                resolved = await resolve_media(client, replacement["saved_msg_id"])
+                if resolved is not None:
+                    media = resolved
+                    capless = outgoing_kind(replacement) in ("sticker", "video_note")
+                else:
+                    logger.warning(f"Replacement for '{kind}' is unavailable; sending the original media")
+                    replacement = None
+        else:
+            # Polls, contacts and locations cannot be re-sent from a media object.
+            # Keep the content with a native forward; if that is impossible, send the text.
+            if not caption:
+                return await _forward(client, target_id, msg, chat_id)
+            try:
+                fwd = await _forward(client, target_id, msg, chat_id)
+                if caption != (msg.message or ""):
+                    await client.send_message(target_id, caption, formatting_entities=cap_ents,
+                                              parse_mode=_parse_mode(cap_ents), buttons=buttons_rows)
+                return fwd
+            except Exception as e:
+                logger.warning(f"Cannot copy a {kind} to {target_id} ({type(e).__name__}); "
+                               f"sending its text only")
+                return await client.send_message(target_id, caption, formatting_entities=cap_ents,
+                                                 parse_mode=_parse_mode(cap_ents),
+                                                 reply_to=reply_to, buttons=buttons_rows)
+
+        final_caption = None if capless else caption
+        final_ents = None if capless else cap_ents
+        if final_caption and utf16_len(final_caption) > CAPTION_MAX:
+            # Telegram caps captions at 1024 units: send the file, then the text.
+            sent = await _send_file(client, target_id, msg, chat_id, media, None, None,
+                                    reply_to, buttons_rows, replacement)
+            extra = await client.send_message(target_id, final_caption,
+                                              formatting_entities=final_ents,
+                                              parse_mode=_parse_mode(final_ents))
+            return sent, extra
+        return await _send_file(client, target_id, msg, chat_id, media, final_caption, final_ents,
+                                reply_to, buttons_rows, replacement)
+
+    # text only
+    if not text_allowed or not caption:
+        return None
+    return await client.send_message(target_id, caption, formatting_entities=cap_ents,
+                                     parse_mode=_parse_mode(cap_ents),
+                                     reply_to=reply_to, buttons=buttons_rows)
 
 
 async def copy_message(client, target_id, message, text, reply_to_id=None, entities=None,
                         media_allowed=1, text_allowed=1, reply_markup_override=None):
-    """Sends a copy of the message (re-sending media or text) to target_id.
-    Preserves formatting_entities (premium emoji, bold, italic, spoiler, etc.)
-    when provided and text is unmodified.
+    """Legacy copy helper (kept for compatibility). Only URL buttons of the
+    source are ever re-attached; callback buttons are dropped."""
+    kind = kind_of(message)
+    parse_mode = None if entities else 'md'
+    rows = _source_markup_rows(message) if reply_markup_override is None else []
+    markup = rows or None
+    if is_real_media(message) and media_allowed:
+        return await client.send_file(target_id, file=message.media,
+                                      caption=text if text_allowed and supports_caption(kind) else None,
+                                      formatting_entities=entities if text_allowed else None,
+                                      parse_mode=parse_mode, reply_to=reply_to_id, buttons=markup)
+    return await client.send_message(target_id, text if text_allowed else "",
+                                     formatting_entities=entities, parse_mode=parse_mode,
+                                     reply_to=reply_to_id, buttons=markup)
 
-    media_allowed: 1 = send the file, 0 = send only text/caption (or skip if text_allowed=0 too)
-    text_allowed:  1 = include caption/text, 0 = send media with empty caption
-    reply_markup_override: None = keep original, [] = strip all buttons
 
-    parse_mode logic:
-    - entities=None  -> text was transformed, use 'markdown' so **bold**/__italic__ render
-    - entities=[...] -> original premium entities, no parse_mode (avoid double-parse)
-    """
-    is_real_media = message.media and not isinstance(message.media, MessageMediaWebPage)
+# ─── Per-route processing ───────────────────────────────────────────────────
 
-    logger.info(f"[COPY] text={repr(text)}")
-    logger.info(f"[COPY] entities={entities}")
-
-    send_media = is_real_media and bool(media_allowed)
-    caption    = text if text_allowed else ""
-    cap_ents   = entities if text_allowed else None
-
-    # parse_mode selection:
-    # - cap_ents present  -> original/shifted entities attached, disable parse_mode
-    #                        so Telethon doesn't double-parse and corrupt them.
-    # - cap_ents is None  -> body changed (replace/regex), no safe entities.
-    #                        Use 'md' so **bold** / __italic__ in header/footer
-    #                        or in transformed text renders correctly.
-    # NOTE: Telethon uses 'md' not 'markdown' as the parse_mode keyword.
-    parse_mode = None if cap_ents else 'md'
-
-    if reply_markup_override is not None:
-        markup = None
+def _log_send_error(target_id, e, context=""):
+    """Meaningful messages for the common Telegram failures (no secrets)."""
+    if isinstance(e, ChatWriteForbiddenError):
+        logger.error(f"Cannot write to target {target_id}{context}: chat write forbidden "
+                     f"(muted / slow mode / restricted posting rights).")
+    elif isinstance(e, ChatAdminRequiredError):
+        logger.error(f"Cannot write to target {target_id}{context}: admin permissions required.")
+    elif isinstance(e, UserBannedInChannelError):
+        logger.error(f"Cannot write to target {target_id}{context}: UserBot is banned in this chat.")
+    elif isinstance(e, ChannelPrivateError):
+        logger.error(f"Cannot write to target {target_id}{context}: channel is private / no access.")
+    elif isinstance(e, UserNotParticipantError):
+        logger.error(f"Cannot write to target {target_id}{context}: UserBot is not a participant.")
+    elif isinstance(e, ValueError) and "Could not find the input entity" in str(e):
+        logger.error(f"Cannot write to target {target_id}{context}: UserBot has never seen this "
+                     f"chat (no cached entity).")
     else:
-        markup = message.reply_markup if message.reply_markup else None
+        logger.error(f"Failed to send to target {target_id}{context}: {type(e).__name__}: {e}")
 
-    if send_media:
-        supports_cap = True
-        if message.sticker or message.poll or message.contact or message.geo or message.venue:
-            supports_cap = False
 
-        final_caption  = caption if supports_cap else None
-        final_cap_ents = cap_ents if supports_cap else None
-        final_parse    = parse_mode if supports_cap else None
+async def _after_send(client, route, msg, sent, chain, extras=()):
+    """Persist the mapping, remember the generated message for the loop guard,
+    count it and (optionally) auto-react."""
+    chat_id, target_id = route.source_id, route.target_id
+    if sent is not None:
+        await db_call(save_message_map, chat_id, msg.id, target_id, sent.id)
+        loop_guard.mark_generated(target_id, sent.id, chain, chat_id, msg.id)
+        stats.record(chat_id, target_id, "sent")
+        if config.AUTO_REACT_ENABLED:
+            asyncio.create_task(react_to_sent_message(client, target_id, sent.id))
+    for extra in extras:
+        if extra is not None:
+            loop_guard.mark_generated(target_id, extra.id, chain, chat_id, msg.id)
 
-        logger.info(f"[SEND_FILE] caption={repr(final_caption)} parse_mode={final_parse}")
-        logger.info(f"[SEND_FILE] formatting_entities={final_cap_ents}")
 
-        return await client.send_file(
-            target_id,
-            file=message.media,
-            caption=final_caption,
-            formatting_entities=final_cap_ents,
-            parse_mode=final_parse,
-            reply_to=reply_to_id,
-            buttons=markup
+async def process_route_target(client, route, msg, chain, from_queue=False):
+    """Send one source message through one route.
+    Returns "sent" | "skipped" | "failed"; raises FloodWaitError for the caller."""
+    if from_queue:
+        fresh = await route_config.cache.get_route_async(route.source_id, route.target_id, reload=True)
+        if not fresh.active:
+            logger.info(f"Route {route.source_id}->{route.target_id} is no longer active; skipped")
+            return "skipped"
+        route = fresh
+    chat_id, target_id = route.source_id, route.target_id
+    context = f" (msg {chat_id}:{msg.id})"
+
+    try:
+        try:
+            await client.get_entity(target_id)
+        except ValueError:
+            logger.error(f"Skipping target {target_id}{context}: UserBot has no cached entity for it.")
+            stats.record(chat_id, target_id, "failed")
+            return "failed"
+
+        kind = kind_of(msg)
+        allowed, reason = evaluate_filters(route, msg, kind=kind)
+        if not allowed:
+            logger.debug(f"Msg {msg.id} skipped for {target_id}: {reason}")
+            stats.record(chat_id, target_id, "skipped")
+            return "skipped"
+
+        # reply mapping (mirrors source replies onto the forwarded copy)
+        reply_to_msg_id = None
+        if route.sync.get("reply", True) and getattr(msg, "reply_to_msg_id", None):
+            mapped = await db_call(get_mapped_message, chat_id, msg.reply_to_msg_id, target_id)
+            if mapped:
+                reply_to_msg_id = mapped
+
+        buttons_rows, buttons_text = build_buttons(route, msg)
+        text, ents = await build_message_text(route, msg, buttons_text)
+
+        if not is_real_media(msg) and not text:
+            logger.debug(f"Msg {msg.id}: nothing to send to {target_id} after transformations")
+            stats.record(chat_id, target_id, "skipped")
+            return "skipped"
+
+        is_forwarded_in = bool(getattr(msg, "fwd_from", None))
+        can_native_forward = (
+            (route.mode == "forward" or is_forwarded_in)
+            and not route.has_any_transform
+            and reply_to_msg_id is None
+            and bool(route.media_filters.get("text", 1))
+            and (kind == "text" or kind_allowed(kind, route.media_filters))
         )
+        sent = None
+        if can_native_forward:
+            try:
+                sent = await _forward(client, target_id, msg, chat_id)
+                logger.debug(f"Forwarded msg {msg.id}: {chat_id} -> {target_id} (native forward)")
+            except Exception as native_err:
+                logger.warning(f"Native forward of msg {msg.id} to {target_id} failed "
+                               f"({type(native_err).__name__}); falling back to copy mode")
+
+        extras = ()
+        if sent is None:
+            sent = await send_copy(client, route, msg, kind, text, ents, reply_to_msg_id, buttons_rows)
+            if isinstance(sent, tuple):
+                sent, extra = sent
+                extras = (extra,)
+
+        if sent is None:
+            stats.record(chat_id, target_id, "skipped")
+            return "skipped"
+        await _after_send(client, route, msg, sent, chain, extras)
+        logger.info(f"Copied msg {msg.id}: {chat_id} -> {target_id}")
+        return "sent"
+
+    except FloodWaitError:
+        raise
+    except Exception as e:
+        _log_send_error(target_id, e, context)
+        stats.record(chat_id, target_id, "failed")
+        return "failed"
+
+
+async def process_album_target(client, route, messages, chain, from_queue=False):
+    """Send a buffered album through one route (one grouped send)."""
+    if from_queue:
+        fresh = await route_config.cache.get_route_async(route.source_id, route.target_id, reload=True)
+        if not fresh.active:
+            return "skipped"
+        route = fresh
+    chat_id, target_id = route.source_id, route.target_id
+    try:
+        filters = route.media_filters or {}
+        text_allowed = bool(filters.get("text", 1))
+        caption_msg = next((m for m in reversed(messages) if (m.message or "").strip()), None) \
+            or messages[-1]
+        allowed, reason = evaluate_filters(route, caption_msg, kind=kind_of(caption_msg))
+        if not allowed:
+            logger.debug(f"Album skipped for {target_id}: {reason}")
+            stats.record(chat_id, target_id, "skipped")
+            return "skipped"
+
+        # keep only items whose kind is allowed on this route
+        members = [m for m in messages if is_real_media(m) and kind_allowed(kind_of(m), filters)]
+
+        buttons_rows, buttons_text = build_buttons(route, caption_msg)
+        text, ents = await build_message_text(route, caption_msg, buttons_text)
+        caption = text if text_allowed else ""
+        cap_ents = ents if text_allowed else None
+        if caption and utf16_len(caption) > CAPTION_MAX:
+            caption, cap_ents = None, None   # a long caption is dropped rather than failing the album
+
+        reply_to_msg_id = None
+        if route.sync.get("reply", True) and getattr(caption_msg, "reply_to_msg_id", None):
+            mapped = await db_call(get_mapped_message, chat_id, caption_msg.reply_to_msg_id, target_id)
+            if mapped:
+                reply_to_msg_id = mapped
+
+        if not members:
+            if not caption:
+                stats.record(chat_id, target_id, "skipped")
+                return "skipped"
+            sent = await client.send_message(target_id, caption, formatting_entities=cap_ents,
+                                             parse_mode=_parse_mode(cap_ents),
+                                             reply_to=reply_to_msg_id, buttons=buttons_rows)
+            await _after_send(client, route, caption_msg, sent, chain)
+            return "sent"
+
+        files = []
+        for m in members:
+            media = m.media
+            rep = pick_replacement(route, kind_of(m))
+            if rep is not None:
+                resolved = await resolve_media(client, rep["saved_msg_id"])
+                if resolved is not None:
+                    media = resolved
+            files.append(media)
+
+        if len(files) == 1:
+            sent_list = [await _send_file(client, target_id, members[0], chat_id, files[0],
+                                          caption, cap_ents, reply_to_msg_id, buttons_rows)]
+        else:
+            sent_list = await client.send_file(target_id, file=files, caption=caption,
+                                               formatting_entities=cap_ents,
+                                               parse_mode=_parse_mode(cap_ents),
+                                               reply_to=reply_to_msg_id)
+            if not isinstance(sent_list, list):
+                sent_list = [sent_list]
+        for m, s in zip(members, sent_list):
+            await _after_send(client, route, m, s, chain)
+        logger.info(f"Sent album ({len(files)} items) {chat_id} -> {target_id}")
+        return "sent"
+    except FloodWaitError:
+        raise
+    except Exception as e:
+        _log_send_error(target_id, e, f" (album from {chat_id})")
+        stats.record(chat_id, target_id, "failed")
+        return "failed"
+
+
+async def _handle_flood(key, job, fw):
+    """Re-queue one item after a FloodWait instead of sleeping in the handler."""
+    source_id, target_id = key
+    if fw.seconds <= MAX_FLOOD_RETRY:
+        logger.warning(f"FloodWait {fw.seconds}s for target {target_id}; re-queued without "
+                       f"blocking other targets")
+        scheduler.schedule(key, job, delay=0,
+                           not_before=asyncio.get_running_loop().time() + fw.seconds + FLOOD_PADDING)
     else:
-        logger.info(f"[SEND_MESSAGE] caption={repr(caption)} parse_mode={parse_mode}")
-        logger.info(f"[SEND_MESSAGE] formatting_entities={cap_ents}")
-        return await client.send_message(
-            target_id,
-            message=caption,
-            formatting_entities=cap_ents,
-            parse_mode=parse_mode,
-            reply_to=reply_to_id,
-            buttons=markup
-        )
+        logger.error(f"FloodWait {fw.seconds}s for target {target_id} exceeds the retry limit; "
+                     f"message dropped")
+        stats.record(source_id, target_id, "failed")
 
 
-def format_inline_buttons(reply_markup):
-    """Formats inline keyboard buttons to text markdown links/labels."""
-    if not reply_markup:
-        return ""
-    from telethon.tl.types import ReplyInlineMarkup, KeyboardButtonUrl
-    if not isinstance(reply_markup, ReplyInlineMarkup):
-        return ""
-
-    lines = []
-    for row in reply_markup.rows:
-        row_str = []
-        for button in row.buttons:
-            if isinstance(button, KeyboardButtonUrl):
-                row_str.append(f"[{button.text}]({button.url})")
-            else:
-                row_str.append(f"[{button.text}]")
-        if row_str:
-            lines.append(" | ".join(row_str))
-
-    if lines:
-        return "\n\n" + "\n".join(lines)
-    return ""
+def _route_job(client, route, chain, msg=None, messages=None):
+    key = (route.source_id, route.target_id)
+    if msg is not None:
+        job = functools.partial(process_route_target, client, route, msg, chain)
+    else:
+        job = functools.partial(process_album_target, client, route, messages, chain)
+    return key, job
 
 
-def shift_entities(entities, shift):
-    """Shift entity offsets by `shift` UTF-16 code units (e.g. when a
-    header/prefix is prepended before the original text)."""
-    if not entities:
-        return None
-    new_entities = []
-    for entity in entities:
-        e = deepcopy(entity)
-        e.offset += shift
-        new_entities.append(e)
-    return new_entities
-
-
-def utf16_offset(s, char_offset):
-    """Convert a character offset (Python string index) to UTF-16 code unit offset."""
-    return utf16_len(s[:char_offset])
-
-
-# ─── Entity Serialization ─────────────────────────────────────────────────────
-
-def serialize_entities(entities):
-    """
-    Serialize a list of Telethon MessageEntity objects to a JSON string.
-    Used to persist formatting/custom emoji entities in the database.
-    Returns None if entities is empty or None.
-    """
-    if not entities:
-        return None
-    result = []
-    for e in entities:
-        d = {"_type": type(e).__name__, "offset": e.offset, "length": e.length}
-        # Preserve type-specific attributes
-        for attr in ("document_id", "url", "user_id", "language", "collapsed"):
-            val = getattr(e, attr, None)
-            if val is not None:
-                d[attr] = val
-        result.append(d)
+async def _run_or_schedule(client, route, key, job):
+    if route.delay > 0 or scheduler.pending(key):
+        result = scheduler.schedule(key, job, delay=route.delay)
+        if result == "dropped":
+            stats.record(route.source_id, route.target_id, "skipped")
+        return
     try:
-        return json.dumps(result)
-    except Exception:
-        return None
+        await job()
+    except FloodWaitError as fw:
+        await _handle_flood(key, job, fw)
 
 
-def deserialize_entities(entities_json):
-    """
-    Deserialize a JSON string back into Telethon MessageEntity objects.
-    Returns [] if entities_json is None or invalid.
-    """
-    if not entities_json:
-        return []
-    try:
-        data = json.loads(entities_json)
-    except Exception:
-        return []
-
-    # Map type names to Telethon entity classes
-    _TYPE_MAP = {
-        "MessageEntityBold": tl_types.MessageEntityBold,
-        "MessageEntityItalic": tl_types.MessageEntityItalic,
-        "MessageEntityCode": tl_types.MessageEntityCode,
-        "MessageEntityPre": tl_types.MessageEntityPre,
-        "MessageEntityUnderline": tl_types.MessageEntityUnderline,
-        "MessageEntityStrike": tl_types.MessageEntityStrike,
-        "MessageEntitySpoiler": tl_types.MessageEntitySpoiler,
-        "MessageEntityTextUrl": tl_types.MessageEntityTextUrl,
-        "MessageEntityMentionName": tl_types.MessageEntityMentionName,
-        "MessageEntityCustomEmoji": tl_types.MessageEntityCustomEmoji,
-        "MessageEntityHashtag": tl_types.MessageEntityHashtag,
-        "MessageEntityCashtag": tl_types.MessageEntityCashtag,
-        "MessageEntityPhone": tl_types.MessageEntityPhone,
-        "MessageEntityMention": tl_types.MessageEntityMention,
-        "MessageEntityEmail": tl_types.MessageEntityEmail,
-        "MessageEntityUrl": tl_types.MessageEntityUrl,
-        "MessageEntityBotCommand": tl_types.MessageEntityBotCommand,
-        "MessageEntityBlockquote": tl_types.MessageEntityBlockquote,
-    }
-    entities = []
-    for d in data:
-        cls = _TYPE_MAP.get(d.get("_type"))
-        if cls is None:
+async def dispatch(client, routes, msg, chain):
+    """Fan a single source message out to every active route of its chat."""
+    for route in routes:
+        target_id = route.target_id
+        if loop_guard.would_loop(chain, target_id):
+            logger.info(f"[LOOP-GUARD] {route.source_id}->{target_id}: target already in origin "
+                        f"chain {chain}; not forwarding msg {msg.id}")
+            stats.record(route.source_id, target_id, "skipped")
             continue
-        try:
-            kwargs = {"offset": d["offset"], "length": d["length"]}
-            if "document_id" in d:
-                kwargs["document_id"] = d["document_id"]
-            if "url" in d:
-                kwargs["url"] = d["url"]
-            if "user_id" in d:
-                kwargs["user_id"] = d["user_id"]
-            if "language" in d:
-                kwargs["language"] = d["language"]
-            if "collapsed" in d:
-                kwargs["collapsed"] = d["collapsed"]
-            entities.append(cls(**kwargs))
-        except Exception:
+        key, job = _route_job(client, route, chain + [target_id], msg=msg)
+        await _run_or_schedule(client, route, key, job)
+
+
+async def dispatch_album(client, routes, messages, chain):
+    """Fan a buffered album out to every active route of its chat."""
+    for route in routes:
+        target_id = route.target_id
+        if loop_guard.would_loop(chain, target_id):
+            stats.record(route.source_id, target_id, "skipped")
             continue
-    return entities
-
-
-def preprocess_newlines(text, entities):
-    """
-    Replace literal backslash-n (\\n) with an actual newline character.
-    Adjusts entity offsets/lengths correctly using UTF-16 arithmetic.
-    Telegram strips leading/trailing newlines from messages, so users
-    can use \\n in headers/footers to insert newlines programmatically.
-    """
-    find = "\\n"
-    actual = "\n"
-    return apply_replace_with_entities(text, entities, find, actual)
-
-
-def apply_replace_with_entities(text, entities, find, replace, replace_entities=None):
-    """
-    Perform a plain text replacement find -> replace in text,
-    dynamically updating entity offsets/lengths (using correct UTF-16
-    arithmetic). Optionally inserts replace_entities at the replacement site.
-    """
-    if not find or find not in text:
-        return text, list(entities) if entities else []
-    if entities is None:
-        entities = []
-
-    new_entities = [deepcopy(e) for e in entities]
-    curr_char = 0  # Python character index
-    while True:
-        pos_char = text.find(find, curr_char)
-        if pos_char == -1:
-            break
-
-        # Convert Python char positions to UTF-16 code unit positions
-        pos_utf16 = utf16_offset(text, pos_char)
-        find_utf16_len = utf16_len(find)
-        replace_utf16_len = utf16_len(replace)
-        diff = replace_utf16_len - find_utf16_len
-
-        # Adjust existing entities
-        for e in new_entities:
-            entity_end = e.offset + e.length
-            if e.offset >= pos_utf16 + find_utf16_len:
-                # Entity starts after the replaced range → shift right/left
-                e.offset += diff
-            elif e.offset <= pos_utf16 and entity_end >= pos_utf16 + find_utf16_len:
-                # Entity spans the entire replaced range → stretch/shrink
-                e.length += diff
-            elif e.offset > pos_utf16 and entity_end < pos_utf16 + find_utf16_len:
-                # Entity is fully inside the replaced range → clamp to new range
-                e.offset = pos_utf16
-                e.length = min(e.length, replace_utf16_len)
-
-        # Insert replace_entities at the replacement position (shifted)
-        if replace_entities:
-            for re_ent in replace_entities:
-                cloned = deepcopy(re_ent)
-                cloned.offset += pos_utf16
-                new_entities.append(cloned)
-
-        # Apply the string replacement (Python char-level)
-        text = text[:pos_char] + replace + text[pos_char + len(find):]
-        curr_char = pos_char + len(replace)
-
-    return text, new_entities
-
-
-def apply_regex_with_entities(text, entities, pattern, replacement):
-    """
-    Apply a regular expression replacement to text,
-    and dynamically update the offsets and lengths of entities.
-    Processes matches right-to-left so that already-processed (rightward)
-    entities are NOT re-shifted when a leftward match is applied.
-    """
-    if not entities:
-        try:
-            return re.sub(pattern, replacement, text), []
-        except Exception:
-            return text, []
-
-    try:
-        compiled = re.compile(pattern)
-    except Exception:
-        return text, list(entities)
-
-    new_entities = [deepcopy(e) for e in entities]
-    matches = list(compiled.finditer(text))
-    if not matches:
-        return text, list(entities)
-
-    # Process from right to left so earlier (left) index positions are not
-    # invalidated when we replace later (right) matches.
-    # We track a "right boundary" in UTF-16 units: entities that start at or
-    # beyond this boundary have already been shifted for rightward matches and
-    # must NOT be shifted again for the current (leftward) match.
-    right_boundary_utf16 = None  # set after each processed match
-
-    for match in reversed(matches):
-        pos_chars = match.start()
-        end_chars = match.end()
-
-        pos_utf16 = utf16_offset(text, pos_chars)
-        find_utf16_len = utf16_offset(text, end_chars) - pos_utf16
-
-        try:
-            replaced_str = match.expand(replacement)
-        except Exception:
-            replaced_str = replacement
-
-        replace_utf16_len = utf16_len(replaced_str)
-        diff = replace_utf16_len - find_utf16_len
-
-        if diff != 0:
-            for e in new_entities:
-                entity_end = e.offset + e.length
-                # Skip entities that are in the already-processed right region
-                if right_boundary_utf16 is not None and e.offset >= right_boundary_utf16:
-                    continue
-                if e.offset >= pos_utf16 + find_utf16_len:
-                    e.offset += diff
-                elif e.offset <= pos_utf16 and entity_end >= pos_utf16 + find_utf16_len:
-                    e.length += diff
-                elif e.offset > pos_utf16 and entity_end < pos_utf16 + find_utf16_len:
-                    e.offset = min(e.offset, pos_utf16 + replace_utf16_len)
-
-        text = text[:pos_chars] + replaced_str + text[end_chars:]
-        # After replacement, the region at pos_utf16 onward (with new length) is
-        # now the rightmost processed boundary.
-        right_boundary_utf16 = pos_utf16 + replace_utf16_len
-
-    return text, new_entities
-
-
-def apply_text_transformations(original_text, original_entities, replacements, regex_active,
-                                is_regex_enabled_flag, regex_rules, header, footer,
-                                buttons_text, chat_id, msg_id,
-                                header_entities_json=None, footer_entities_json=None):
-    """
-    Apply replacements, regex, header, footer, buttons to text.
-    Returns (final_text, entities_to_send)
-
-    Smart entity strategy:
-    - Preserve all original entities (bold, italic, links, premium custom emoji).
-    - Dynamically adjust offsets/lengths as plain replacements and regex are applied.
-    - Header/footer can carry their own premium entities (deserialized from JSON).
-    - Literal \\n in header/footer/replacement text is converted to actual newlines.
-    """
-    transformed_text = original_text
-    transformed_entities = list(original_entities) if original_entities else []
-
-    # Priority 1: plain str.replace (with optional per-replacement entities)
-    for rule in replacements:
-        if len(rule) == 3:
-            find, replace, rep_ent_json = rule
-        else:
-            find, replace = rule[0], rule[1]
-            rep_ent_json = None
-        # Convert literal \n in the replacement text to actual newlines
-        replace = replace.replace("\\n", "\n")
-        rep_ents = deserialize_entities(rep_ent_json)
-        transformed_text, transformed_entities = apply_replace_with_entities(
-            transformed_text, transformed_entities, find, replace,
-            replace_entities=rep_ents if rep_ents else None
-        )
-
-    # Priority 2: regex rules (only if enabled)
-    if is_regex_enabled_flag:
-        for rule_name, pattern, replacement in regex_rules:
-            transformed_text, transformed_entities = apply_regex_with_entities(
-                transformed_text, transformed_entities, pattern, replacement
-            )
-
-    # ── Build prefix (header) ────────────────────────────────────────────────
-    if header:
-        h_entities = deserialize_entities(header_entities_json) if header_entities_json else []
-        if h_entities:
-            # Premium entities stored in DB: use apply_replace_with_entities to
-            # convert literal \n → real newlines while adjusting entity offsets
-            # correctly (a 2-char "\n" sequence becomes a 1-char "\n").
-            header_clean, h_entities = apply_replace_with_entities(
-                header, h_entities, "\\n", "\n"
-            )
-            prefix_text = header_clean + "\n\n"
-            prefix_entities_list = h_entities
-        else:
-            # No premium entities → parse markdown to get clean text + basic entities
-            header_text_raw = header.replace("\\n", "\n")
-            prefix_text, prefix_entities_list = markdown.parse(header_text_raw + "\n\n")
-    else:
-        prefix_text = ""
-        prefix_entities_list = []
-
-    # ── Build suffix (buttons + footer) ─────────────────────────────────────
-    suffix_parts = []
-    suffix_entities_list = []
-    if buttons_text:
-        # Buttons are always markdown text (no premium emojis expected)
-        clean_btn, btn_ents = markdown.parse(buttons_text)
-        suffix_parts.append(clean_btn)
-        if btn_ents:
-            suffix_entities_list.extend(btn_ents)
-
-    if footer:
-        f_entities = deserialize_entities(footer_entities_json) if footer_entities_json else []
-        footer_sep = "\n\n" if suffix_parts else ""
-        # Offset of footer entities inside the suffix block
-        btn_utf16 = utf16_len("".join(suffix_parts) + footer_sep)
-        if f_entities:
-            # Premium entities: replace \n with proper offset adjustment
-            footer_clean, f_entities = apply_replace_with_entities(
-                footer, f_entities, "\\n", "\n"
-            )
-            for fe in f_entities:
-                cloned = deepcopy(fe)
-                cloned.offset += btn_utf16
-                suffix_entities_list.append(cloned)
-        else:
-            footer_text_raw = footer.replace("\\n", "\n")
-            footer_clean, f_ents_parsed = markdown.parse(footer_text_raw)
-            for fe in (f_ents_parsed or []):
-                cloned = deepcopy(fe)
-                cloned.offset += btn_utf16
-                suffix_entities_list.append(cloned)
-        suffix_parts.append(footer_sep + footer_clean)
-
-    suffix_text = "".join(suffix_parts)
-
-    final_clean_text = prefix_text + transformed_text + suffix_text
-
-    # Merge all three entity lists
-    merged_entities = []
-
-    # 1. Prefix entities (offsets are already correct — relative to start of prefix)
-    if prefix_entities_list:
-        merged_entities.extend(prefix_entities_list)
-
-    # 2. Transformed original entities (shift by UTF-16 length of prefix)
-    if transformed_entities:
-        shift = utf16_len(prefix_text)
-        shifted_orig = shift_entities(transformed_entities, shift)
-        if shifted_orig:
-            merged_entities.extend(shifted_orig)
-
-    # 3. Suffix entities (shift by UTF-16 length of prefix + transformed body)
-    if suffix_entities_list:
-        shift = utf16_len(prefix_text) + utf16_len(transformed_text)
-        for se in suffix_entities_list:
-            cloned = deepcopy(se)
-            cloned.offset += shift
-            merged_entities.append(cloned)
-
-    return final_clean_text, (merged_entities or None)
+        key, job = _route_job(client, route, chain + [target_id], messages=messages)
+        await _run_or_schedule(client, route, key, job)
 
 
 async def process_media_group(client, grouped_id, chat_id):
-    """
-    Called after _GROUP_WAIT_SECONDS to process all buffered messages for a
-    given grouped_id. Sends them as a media album (same-to-same) to each
-    target, then applies replace/regex/header/footer to the caption.
-    """
-    global _media_group_buffer
-
+    """Flush a buffered album (legacy signature kept)."""
     entry = _media_group_buffer.pop(grouped_id, None)
     if not entry:
         return
-
     messages = sorted(entry["messages"], key=lambda m: m.id)
     if not messages:
         return
-
-    logger.info(f"Processing media group {grouped_id} with {len(messages)} messages from {chat_id}")
-
-    targets = get_targets_for_source(chat_id)
-    if not targets:
+    routes = await route_config.cache.routes_for_source_async(chat_id)
+    if not routes:
         return
+    logger.info(f"Processing media group {grouped_id} with {len(messages)} messages from {chat_id}")
+    kind, chain = loop_guard.classify(chat_id, messages[-1])
+    if kind == "loop":
+        return
+    await dispatch_album(client, routes, messages, chain)
 
-    for target_id in targets:
-        try:
-            replacements = get_replacements(chat_id, target_id)
-            header, footer, header_ents_json, footer_ents_json = get_header_footer(chat_id, target_id)
-            regex_active = is_regex_enabled(chat_id) and bool(get_regex_rules(chat_id))
-            regex_rules = get_regex_rules(chat_id) if is_regex_enabled(chat_id) else []
 
-            filters = get_media_filters(chat_id, target_id)
-            photo_allowed = filters.get("photo", 1)
-            text_allowed  = filters.get("text", 1)
-            btn_allowed   = filters.get("inline_btn", 1)
+def _buffer_album_message(client, msg, chat_id):
+    gid = msg.grouped_id
+    entry = _media_group_buffer.get(gid)
+    if entry is None:
+        entry = _media_group_buffer[gid] = {"messages": [], "timer_task": None, "chat_id": chat_id}
+    if len(entry["messages"]) >= _GROUP_MAX_ITEMS:
+        return
+    entry["messages"].append(msg)
+    if entry["timer_task"] is None:
+        async def _flush():
+            # window measured from the FIRST item, never extended
+            await asyncio.sleep(_GROUP_WAIT_SECONDS)
+            await process_media_group(client, gid, chat_id)
+        entry["timer_task"] = asyncio.create_task(_flush())
 
-            if not photo_allowed and not text_allowed:
-                logger.debug(f"Media group {grouped_id}: skipped for {target_id} (photo+text both OFF)")
-                continue
 
-            # Collect all real media files from the group
-            files = []
-            for msg in messages:
-                is_real = msg.media and not isinstance(msg.media, MessageMediaWebPage)
-                if is_real:
-                    files.append(msg.media)
-
-            if not files:
-                logger.warning(f"Media group {grouped_id}: no real media found, skipping.")
-                continue
-
-            # Find caption message (last message with text)
-            caption_msg = None
-            for msg in reversed(messages):
-                if msg.text or msg.message:
-                    caption_msg = msg
-                    break
-            if caption_msg is None:
-                caption_msg = messages[-1]
-
-            original_text = caption_msg.message or ""
-            original_entities = caption_msg.entities or []
-
-            has_inline_buttons = bool(caption_msg.reply_markup)
-            buttons_text = ""
-            if has_inline_buttons and btn_allowed:
-                buttons_text = format_inline_buttons(caption_msg.reply_markup)
-
-            # Apply transformations (replace, regex, header, footer) on caption
-            transformed_text, entities_to_send = apply_text_transformations(
-                original_text, original_entities,
-                replacements, regex_active,
-                is_regex_enabled(chat_id), regex_rules,
-                header, footer, buttons_text,
-                chat_id, f"group_{grouped_id}",
-                header_entities_json=header_ents_json,
-                footer_entities_json=footer_ents_json
-            )
-
-            # Resolve reply mapping
-            reply_to_msg_id = None
-            if caption_msg.reply_to:
-                source_reply_id = caption_msg.reply_to.reply_to_msg_id
-                mapped_reply_id = get_mapped_message(chat_id, source_reply_id, target_id)
-                if mapped_reply_id:
-                    reply_to_msg_id = mapped_reply_id
-
-            final_caption  = transformed_text if text_allowed else ""
-            final_cap_ents = entities_to_send if text_allowed else None
-
-            # Same parse_mode logic as copy_message:
-            # entities present -> parse_mode=None (don't double-parse, preserve premium emoji)
-            # entities absent  -> parse_mode='md' (so **bold**/__italic__ render correctly)
-            final_parse = None if final_cap_ents else 'md'
-
-            if photo_allowed and files:
-                # send_file with list of files = Telegram album (same-to-same group)
-                sent_msgs = await client.send_file(
-                    target_id,
-                    file=files,
-                    caption=final_caption,
-                    formatting_entities=final_cap_ents,
-                    parse_mode=final_parse,
-                    reply_to=reply_to_msg_id,
-                )
-                logger.info(f"Sent media group {grouped_id} ({len(files)} files) -> {target_id}")
-
-                if sent_msgs:
-                    if not isinstance(sent_msgs, list):
-                        sent_msgs = [sent_msgs]
-                    for orig_msg, sent_msg in zip(messages, sent_msgs):
-                        save_message_map(chat_id, orig_msg.id, target_id, sent_msg.id)
-                        await _mark_forwarded_message(target_id, sent_msg.id, chat_id, orig_msg.id)
-
-                    if config.AUTO_REACT_ENABLED and sent_msgs:
-                        # React once on the album -- reacting on the last item
-                        # (the one carrying the caption) is enough; Telegram
-                        # ties the reaction to that single message.
-                        asyncio.create_task(
-                            react_to_sent_message(client, target_id, sent_msgs[-1].id)
-                        )
-            else:
-                # Photo off but text on -- send caption text only
-                if text_allowed and final_caption:
-                    sent_msg = await client.send_message(
-                        target_id,
-                        message=final_caption,
-                        formatting_entities=final_cap_ents,
-                        parse_mode=final_parse,
-                        reply_to=reply_to_msg_id,
-                    )
-                    if sent_msg:
-                        save_message_map(chat_id, caption_msg.id, target_id, sent_msg.id)
-                        await _mark_forwarded_message(target_id, sent_msg.id, chat_id, caption_msg.id)
-
-                        if config.AUTO_REACT_ENABLED:
-                            asyncio.create_task(react_to_sent_message(client, target_id, sent_msg.id))
-
-        except FloodWaitError as fw:
-            logger.warning(f"FloodWait {fw.seconds}s for target {target_id} (media group). Waiting...")
-            await asyncio.sleep(fw.seconds + 2)
-        except ChatWriteForbiddenError:
-            logger.error(f"Cannot write to target {target_id}. Reason: Chat write forbidden.")
-        except ChatAdminRequiredError:
-            logger.error(f"Cannot write to target {target_id}. Reason: Admin permissions required.")
-        except UserBannedInChannelError:
-            logger.error(f"Cannot write to target {target_id}. Reason: UserBot is banned in this channel.")
-        except ChannelPrivateError:
-            logger.error(f"Cannot write to target {target_id}. Reason: Target channel is private.")
-        except UserNotParticipantError:
-            logger.error(f"Cannot write to target {target_id}. Reason: UserBot is not a participant.")
-        except Exception as e:
-            logger.error(
-                f"Failed to process media group {grouped_id} from {chat_id} to {target_id}. Error: {e}",
-                exc_info=True
-            )
-
+# ─── Event registration ─────────────────────────────────────────────────────
 
 def register(client):
+    stats.start()
+
     @client.on(events.NewMessage)
     async def forwarder_handler(event):
-        # Skip userbot commands (starting with a period or slash).
-        # IMPORTANT: a forwarded channel post can legitimately contain text
-        # beginning with '/' (e.g. copied bot-style content). Do not discard
-        # such messages when Telegram marks them as forwarded.
-        if (
-            event.text
-            and not getattr(event.message, "fwd_from", None)
-            and (event.text.strip().startswith('.') or event.text.strip().startswith('/'))
-        ):
+        # Skip userbot commands (leading '.' or '/'), but never a forwarded post
+        # that merely starts with '/'.
+        if (event.text and not getattr(event.message, "fwd_from", None)
+                and event.text.strip().startswith(('.', '/'))):
             return
-
         chat_id = event.chat_id
         if not chat_id:
             return
 
-        # Loop protection is deliberately checked before any forwarding logic.
-        # It does not inspect whether a message was manually posted or forwarded;
-        # it only asks whether this exact message ID was recently produced by us.
-        if await _is_loop_message(chat_id, event.message):
-            logger.info(
-                f"[LOOP-GUARD] Ignoring message {event.id} in {chat_id}: "
-                f"message was recently generated by this forwarding pipeline."
-            )
+        # Loop protection runs before anything else (chain-aware).
+        kind, chain = loop_guard.classify(chat_id, event.message)
+        if kind == "loop":
+            logger.info(f"[LOOP-GUARD] Ignoring message {event.id} in {chat_id}: it would re-enter "
+                        f"a chat the message already passed through.")
+            return
+        if loop_guard.is_duplicate_event(chat_id, event.id):
+            logger.debug(f"[DUP] Ignoring duplicate event for message {event.id} in {chat_id}")
             return
 
-        targets = get_targets_for_source(chat_id)
-        if not targets:
+        routes = await route_config.cache.routes_for_source_async(chat_id)
+        if not routes:
             return
 
         msg = event.message
+        if getattr(msg, "fwd_from", None):
+            logger.debug(f"[FORWARDED-IN] source={chat_id} msg={event.id} grouped={msg.grouped_id}")
 
-        # Telegram can deliver a post that was forwarded into this source
-        # channel as a normal NewMessage event, but its media/forward metadata
-        # can make a pure re-upload (Copy Mode) fail or behave differently from
-        # a manually-created source post. Keep the source chat as A: the fact
-        # that the message originally came from B must NOT make B a new source.
-        is_forwarded_message = bool(getattr(msg, "fwd_from", None))
-        if is_forwarded_message:
-            fwd = msg.fwd_from
-            logger.info(
-                f"[FORWARDED-IN] source={chat_id} msg={event.id} "
-                f"fwd_from={type(fwd).__name__} grouped_id={msg.grouped_id}"
-            )
-
-        # ─────────────────────────────────────────────────────────────────────
-        # MEDIA GROUP HANDLING
-        # If this message belongs to a media group (album), buffer it and wait
-        # for all group messages to arrive before processing them together.
-        # ─────────────────────────────────────────────────────────────────────
         if msg.grouped_id:
-            grouped_id = msg.grouped_id
-            logger.info(f"Msg {event.id} is part of media group {grouped_id} from {chat_id}")
+            _buffer_album_message(client, msg, chat_id)
+            return
 
-            if grouped_id not in _media_group_buffer:
-                _media_group_buffer[grouped_id] = {
-                    "messages": [],
-                    "timer_task": None,
-                    "chat_id": chat_id
-                }
-
-            _media_group_buffer[grouped_id]["messages"].append(msg)
-
-            # Cancel existing timer (more messages may still be coming)
-            existing_task = _media_group_buffer[grouped_id].get("timer_task")
-            if existing_task and not existing_task.done():
-                existing_task.cancel()
-
-            # Set a new timer -- process after a short wait
-            async def delayed_process(gid, cid):
-                await asyncio.sleep(_GROUP_WAIT_SECONDS)
-                await process_media_group(client, gid, cid)
-
-            task = asyncio.create_task(delayed_process(grouped_id, chat_id))
-            _media_group_buffer[grouped_id]["timer_task"] = task
-            return  # Don't handle group messages individually
-
-        # ─────────────────────────────────────────────────────────────────────
-        # SINGLE MESSAGE HANDLING (non-album)
-        # ─────────────────────────────────────────────────────────────────────
-        logger.info(f"New message {event.id} in source {chat_id}. Processing for targets: {targets}")
-        logger.info(event.message.entities)
-
-        for target_id in targets:
-            try:
-                # ─────────────────────────────────────────────────────────
-                # Pre-resolve the target entity. If target_id is a user
-                # (not a chat/channel) that the UserBot has never seen
-                # before, Telethon has no cached access_hash for them and
-                # send_message/send_file will raise ValueError. Resolving
-                # here lets us skip cleanly with a clear log instead of
-                # crashing mid-send.
-                # ─────────────────────────────────────────────────────────
-                try:
-                    await client.get_entity(target_id)
-                except ValueError:
-                    logger.error(
-                        f"Skipping target {target_id} for msg {event.id}: UserBot has no cached entity for this "
-                        f"user/chat. They must first message the UserBot, or the UserBot must already share a "
-                        f"common chat / have them in its dialog list, before forwarding can work."
-                    )
-                    continue
-
-                # Resolve Reply Mapping
-                reply_to_msg_id = None
-                if event.message.reply_to:
-                    source_reply_id = event.message.reply_to.reply_to_msg_id
-                    mapped_reply_id = get_mapped_message(chat_id, source_reply_id, target_id)
-                    if mapped_reply_id:
-                        reply_to_msg_id = mapped_reply_id
-                        logger.info(f"Resolved reply mapping: Source Msg {source_reply_id} -> Target Msg {mapped_reply_id}")
-
-                replacements = get_replacements(chat_id, target_id)
-                header, footer, header_ents_json, footer_ents_json = get_header_footer(chat_id, target_id)
-                regex_active = is_regex_enabled(chat_id) and bool(get_regex_rules(chat_id))
-                regex_rules = get_regex_rules(chat_id) if is_regex_enabled(chat_id) else []
-
-                original_text = event.message.message or ""
-                original_entities = event.message.entities or []
-
-                is_real_media = msg.media and not isinstance(msg.media, MessageMediaWebPage)
-
-                is_gif = False
-                if msg.document:
-                    from telethon.tl.types import DocumentAttributeAnimated
-                    if any(isinstance(x, DocumentAttributeAnimated) for x in msg.document.attributes):
-                        is_gif = True
-
-                if msg.sticker:
-                    msg_media_type = "sticker"
-                elif is_gif:
-                    msg_media_type = "gif"
-                elif msg.photo:
-                    msg_media_type = "photo"
-                elif msg.audio:
-                    msg_media_type = "audio"
-                elif msg.video:
-                    msg_media_type = "video"
-                elif is_real_media:
-                    msg_media_type = "photo"
-                else:
-                    msg_media_type = "text"
-
-                has_inline_buttons = bool(msg.reply_markup)
-
-                filters = get_media_filters(chat_id, target_id)
-                media_allowed = filters.get(msg_media_type, 1)
-                text_allowed  = filters.get("text", 1)
-                btn_allowed   = filters.get("inline_btn", 1)
-
-                if is_real_media:
-                    if not media_allowed and not text_allowed:
-                        logger.debug(f"Msg {event.id}: skipped for {target_id} (media+text both OFF)")
-                        continue
-                else:
-                    if not text_allowed:
-                        logger.debug(f"Msg {event.id}: skipped for {target_id} (text OFF)")
-                        continue
-
-                buttons_text = ""
-                if has_inline_buttons and btn_allowed:
-                    buttons_text = format_inline_buttons(msg.reply_markup)
-
-                transformed_text, entities_to_send = apply_text_transformations(
-                    original_text, original_entities,
-                    replacements, regex_active,
-                    is_regex_enabled(chat_id), regex_rules,
-                    header, footer, buttons_text,
-                    chat_id, event.id,
-                    header_entities_json=header_ents_json,
-                    footer_entities_json=footer_ents_json
-                )
-
-                reply_markup_override = None
-                if has_inline_buttons and not btn_allowed:
-                    reply_markup_override = []
-
-                sent_msg = None
-
-                # For a message that Telegram itself marks as forwarded into
-                # source A, prefer Telegram's native forward operation when
-                # there are no text/media transformations. This avoids trying
-                # to download/re-upload media that may be restricted, expired,
-                # or otherwise non-copyable. If native forwarding is rejected,
-                # fall back to the existing Copy Mode so current behaviour is
-                # preserved wherever possible.
-                can_native_forward = (
-                    is_forwarded_message
-                    and not replacements
-                    and not header
-                    and not footer
-                    and not regex_active
-                    and reply_to_msg_id is None
-                    and text_allowed
-                    and media_allowed
-                    and not (has_inline_buttons and not btn_allowed)
-                )
-
-                if can_native_forward:
-                    try:
-                        forwarded_result = await client.forward_messages(
-                            target_id, event.message, from_peer=chat_id
-                        )
-                        if isinstance(forwarded_result, list):
-                            sent_msg = forwarded_result[0] if forwarded_result else None
-                        else:
-                            sent_msg = forwarded_result
-                        logger.info(
-                            f"Forwarded nested-forward msg {event.id}: "
-                            f"{chat_id} -> {target_id} (Native Forward Mode)"
-                        )
-                    except Exception as native_forward_err:
-                        logger.warning(
-                            f"Native forward failed for nested-forward msg {event.id} "
-                            f"to {target_id}; falling back to Copy Mode: {native_forward_err}"
-                        )
-
-                if sent_msg is None:
-                    sent_msg = await copy_message(
-                        client, target_id, event.message, transformed_text,
-                        reply_to_id=reply_to_msg_id, entities=entities_to_send,
-                        media_allowed=media_allowed, text_allowed=text_allowed,
-                        reply_markup_override=reply_markup_override
-                    )
-                    logger.info(f"Copied msg {event.id}: {chat_id} -> {target_id} (Copy Mode)")
-
-                if sent_msg:
-                    save_message_map(chat_id, event.id, target_id, sent_msg.id)
-                    await _mark_forwarded_message(target_id, sent_msg.id, chat_id, event.id)
-                    logger.debug(f"Saved message mapping: Source {chat_id}:{event.id} -> Target {target_id}:{sent_msg.id}")
-
-                    if config.AUTO_REACT_ENABLED:
-                        # Fire-and-forget: never let reacting slow down or break forwarding
-                        asyncio.create_task(react_to_sent_message(client, target_id, sent_msg.id))
-
-            except FloodWaitError as fw:
-                logger.warning(f"FloodWait {fw.seconds}s for target {target_id}. Waiting...")
-                await asyncio.sleep(fw.seconds + 2)
-                try:
-                    sent_msg = await copy_message(
-                        client, target_id, event.message, transformed_text,
-                        reply_to_id=reply_to_msg_id, entities=entities_to_send,
-                        media_allowed=media_allowed, text_allowed=text_allowed,
-                        reply_markup_override=reply_markup_override
-                    )
-                    if sent_msg:
-                        save_message_map(chat_id, event.id, target_id, sent_msg.id)
-                        await _mark_forwarded_message(target_id, sent_msg.id, chat_id, event.id)
-                        logger.info(f"Copied msg {event.id} after FloodWait: {chat_id} -> {target_id}")
-
-                        if config.AUTO_REACT_ENABLED:
-                            asyncio.create_task(react_to_sent_message(client, target_id, sent_msg.id))
-                except Exception as retry_err:
-                    logger.error(f"Retry failed after FloodWait: {retry_err}")
-
-            except ChatWriteForbiddenError:
-                logger.error(
-                    f"Cannot write to target {target_id}. Reason: Chat write forbidden. "
-                    f"The UserBot might be muted/restricted, or the group has slow mode/restricted posting rights."
-                )
-            except ChatAdminRequiredError:
-                logger.error(
-                    f"Cannot write to target {target_id}. Reason: Admin permissions required. "
-                    f"The UserBot needs administrative privileges to post in this channel/group."
-                )
-            except UserBannedInChannelError:
-                logger.error(
-                    f"Cannot write to target {target_id}. Reason: UserBot is banned/restricted in this channel."
-                )
-            except ChannelPrivateError:
-                logger.error(
-                    f"Cannot write to target {target_id}. Reason: Target channel is private, or the UserBot has no access."
-                )
-            except UserNotParticipantError:
-                logger.error(
-                    f"Cannot write to target {target_id}. Reason: UserBot is not a participant of this group/channel."
-                )
-            except ValueError as ve:
-                if "Could not find the input entity" in str(ve):
-                    logger.error(
-                        f"Cannot write to target {target_id}. Reason: UserBot has never 'seen' this user/chat "
-                        f"(no cached entity). The target user must first send the UserBot a message, or the "
-                        f"UserBot must share a common chat with them / already have them in its dialogs, "
-                        f"before it can send messages to this ID."
-                    )
-                else:
-                    logger.error(f"ValueError forwarding msg {event.id} to {target_id}: {ve}")
-            except Exception as e:
-                logger.error(
-                    f"Failed to process msg {event.id} from {chat_id} to {target_id}. Unexpected error: {e}",
-                    exc_info=True
-                )
+        await dispatch(client, routes, msg, chain)

@@ -11,10 +11,7 @@ Usage:
       Downloads and restores from that specific file.
 """
 
-import io
 import json
-import re
-import os
 from telethon import events
 from telethon.tl.types import MessageMediaDocument
 from core.permissions import is_owner

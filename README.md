@@ -10,84 +10,43 @@ Unlike traditional Telegram forward bots, TeleFlow is built around a scalable ar
 
 # ✨ Features
 
-## Phase 1 — UserBot Core
+Everything below is implemented and covered by the automated test suite (`tests/`).
 
-* 🔐 String Session Authentication
-* ⚙️ Environment Configuration (.env)
-* 📦 Modular Project Structure
-* 🧩 Dynamic Module Loader
-* 📋 Built-in Commands
-* 📄 Logging System
-* ⚡ Fast Startup
-* 🔄 Restart Support
-* 📊 Uptime & Status
-* 🆔 Chat & User Information
+## Forwarding engine
+* Copy mode (no "Forwarded from" header) **and** native forward mode — per route
+* One → One, One → Many, Many → One and Many → Many routing; **chain routing** (A → B → C) with origin-chain loop prevention
+* Per-route pause / resume, duplicate, reset, delete (with confirmation), cycle detection on creation
+* Per-route posting delay (0–300 s) with bounded FIFO queues — a delay or FloodWait on one target never blocks another
+* Precise media kinds: text, photo, video, GIF, document, audio, voice, round video, sticker, poll, contact, location
+* Albums: bounded buffering, per-item filtering, grouped send, per-item message mapping
+* Inline buttons: keep source URL buttons, turn them into text links, both, or remove; add **custom destination buttons**
+* Media replacement per route (photo/video/audio/file… replaced by your own file, stored once in Saved Messages)
+* History cloning: copy recent messages through the route's filters and transformations — resumable, duplicate-free, with progress and error report
+* FloodWait-aware re-queue, expired-file-reference refresh, long-caption splitting, failures logged with a reason and counted
 
-Commands
+## Filters
+* Keyword whitelist / blacklist, any (OR) / all (AND), case sensitivity, whole-word matching
+* Sender whitelist / blacklist (IDs or @usernames)
+* Presence conditions: only / none of URLs, Telegram links, inline buttons, captions
+* Per-route media-type toggles (13 kinds)
 
-```text
-.ping
-.help
-.alive
-.me
-.id
-.restart
-.info
-.uptime
-```
+## Text & formatting (Telegram entities preserved, UTF-16 safe)
+* Plain replacements with entities, per source or per target
+* Regex rules with validation and a hard match timeout (catastrophic patterns cannot hang the bot)
+* Link operations: keep / remove / replace @mentions, web links, Telegram links; remove all links
+* Header / footer with markdown, premium emoji and `[label](url)` hyperlinks
+* Whole-message bold, small caps, `(text).fontname` inline fonts, `{literal}` protection
+* Original text removal
 
----
+## Synchronization (per-route toggles)
+* Edits (text, caption, buttons rebuilt, media change detected), deletions, replies, pins (incl. unpin-all), reactions (emoji + custom emoji)
 
-## Phase 2 — Channel Forward Engine
-
-* One → One Forwarding
-* One → Many Forwarding
-* Forward Mode
-* Copy Mode
-* Text Messages
-* Photos
-* Videos
-* Documents
-* Voice Messages
-* Stickers
-* GIFs
-* Albums
-* Captions
-* FloodWait Handling
-* Automatic Retry
-* Progress Logging
-
----
-
-## Phase 3 — Channel Manager
-
-Manage channels directly from Telegram.
-
-Supported Commands
-
-```text
-.addsource
-.removesource
-
-.addtarget
-.removetarget
-
-.list
-.status
-.enable
-.disable
-```
-
-Features
-
-* Multiple Source Channels
-* Multiple Destination Channels
-* SQLite Database
-* Persistent Configuration
-* Duplicate Protection
-* History Tracking
-
----
+## Platform
+* SQLite **and** MongoDB backends with identical behaviour; additive, versioned migrations
+* Assistant Bot dashboard: 🛣️ Routes & Settings hub with dedicated screens for every feature, pagination, confirmation dialogs, empty states
+* Statistics: sent / failed / skipped per route per day, success rates, daily series
+* Backup / restore covering legacy and X10 collections; owner-only super-user management
+* No new blocking calls on the event loop: route configuration is cached, database work runs off-loop
 
 # 🗺️ Development Roadmap
 
@@ -103,47 +62,45 @@ Features
 
 * ✅ One → One
 * ✅ One → Many
-* 🔜 Many → One
-* 🔜 Many → Many
+* ✅ Many → One
+* ✅ Many → Many
 
 ## Automation
 
-* Forward Mode
-* Copy Mode
-* Delay Queue
-* Retry Engine
+* ✅ Forward Mode
+* ✅ Copy Mode
+* ✅ Delay Queue
+* ✅ Retry / FloodWait re-queue
 * Scheduler
 
 ## Database
 
-* SQLite
-* Channel Settings
-* Filters
-* Keywords
-* History
-* Statistics
+* ✅ SQLite & MongoDB
+* ✅ Channel Settings
+* ✅ Filters
+* ✅ Keywords
+* ✅ History-copy jobs
+* ✅ Statistics
 
 ## Filters
 
-* Keyword Filter
-* Regex Filter
-* Media Filter
-* Blacklist
-* Whitelist
+* ✅ Keyword Filter
+* ✅ Regex Filter
+* ✅ Media Filter
+* ✅ Blacklist / Whitelist (keywords & senders)
 
 ## Synchronization
 
-* Edit Sync
-* Delete Sync
-* Message Mapping
+* ✅ Edit Sync
+* ✅ Delete Sync
+* ✅ Reply / Pin / Reaction Sync
+* ✅ Message Mapping
 
 ## Analytics
 
-* Daily Statistics
-* Weekly Statistics
-* Monthly Statistics
-* Success Rate
-* Failed Messages
+* ✅ Daily Statistics (weekly/monthly via date range)
+* ✅ Success Rate
+* ✅ Failed / Skipped Messages
 
 ## Enterprise Features
 
@@ -180,8 +137,8 @@ teleflow/
 ├── core/
 ├── commands/
 ├── modules/
-├── services/
 ├── database/
+├── tests/
 ├── logs/
 └── data/
 ```
@@ -196,8 +153,8 @@ teleflow/
 * asyncio
 * python-dotenv
 * Logging
-* FastAPI (planned)
-* Docker (planned)
+* regex (hard regex timeout)
+* Docker (Dockerfile included)
 
 ---
 
