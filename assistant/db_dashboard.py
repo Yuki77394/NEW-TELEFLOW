@@ -6,7 +6,7 @@ import asyncio
 import datetime
 import json
 import os
-from telethon import Button
+from core.typography import Button
 from database.database import (
     get_forward_rules, get_super_users, get_db_status,
     is_mongo_active, mongo_db, DB_PATH
@@ -42,8 +42,8 @@ async def show_db_overview(event):
             mm_count   = mongo_db.message_map.count_documents({})
             cs_count   = mongo_db.chat_settings.count_documents({})
         except Exception as e:
-            await event.edit(f"❌ Error fetching DB stats:\n`{e}`",
-                             buttons=[[Button.inline("🔙 Back", b"menu:back")]])
+            await event.edit(f"✗ Error fetching DB stats:\n`{e}`",
+                             buttons=[[Button.inline("◄ Back", b"menu:back")]])
             return
     else:
         import sqlite3
@@ -57,40 +57,44 @@ async def show_db_overview(event):
             mm_count  = cnt("message_map"); cs_count = cnt("chat_settings")
             conn.close()
         except Exception as e:
-            await event.edit(f"❌ SQLite error:\n`{e}`",
-                             buttons=[[Button.inline("🔙 Back", b"menu:back")]])
+            await event.edit(f"✗ SQLite error:\n`{e}`",
+                             buttons=[[Button.inline("◄ Back", b"menu:back")]])
             return
 
+    # Row counts of the X10 collections (same on SQLite and MongoDB)
+    from database import extensions as _ext
+    x10_counts = {name: len(rows) for name, rows in _ext.export_x10_collections().items()}
+
     text = (
-        "🗄️ **Database Dashboard**\n\n"
+        "▣ **Database Dashboard**\n\n"
         f"**Engine:** `{db_name}`\n"
         f"**Ping:** `{db_latency}`\n\n"
         "━━━━━━━━━━━━━━━━━━━\n"
-        f"📢 **Forward Rules:** `{fwd_count}`\n"
-        f"👑 **Super Users:** `{su_count}`\n"
-        f"🔄 **Replacements:** `{rep_count}`\n"
-        f"🗂️ **Header/Footer:** `{hf_count}`\n"
-        f"🔧 **Regex Rules:** `{rr_count}`\n"
-        f"🎛️ **Media Filters:** `{mf_count}`\n"
-        f"🗺️ **Message Map:** `{mm_count}`\n"
-        f"⚙️ **Chat Settings:** `{cs_count}`\n"
+        f"☰ **Forward Rules:** `{fwd_count}`\n"
+        f"♛ **Super Users:** `{su_count}`\n"
+        f"◔ **Replacements:** `{rep_count}`\n"
+        f"¶ **Header/Footer:** `{hf_count}`\n"
+        f"§ **Regex Rules:** `{rr_count}`\n"
+        f"▦ **Media Filters:** `{mf_count}`\n"
+        f"⊞ **Message Map:** `{mm_count}`\n"
+        f"◈ **Chat Settings:** `{cs_count}`\n"
         "━━━━━━━━━━━━━━━━━━━\n"
-        f"🛣️ **Route Settings:** `{x10_counts['route_settings']}`\n"
-        f"🔘 **Custom Buttons:** `{x10_counts['custom_buttons']}`\n"
-        f"🖼️ **Media Replacements:** `{x10_counts['media_replacements']}`\n"
-        f"📥 **History Jobs:** `{x10_counts['history_jobs']}`\n"
-        f"📊 **Stats (days):** `{x10_counts['route_stats']}`"
+        f"◇ **Route Settings:** `{x10_counts['route_settings']}`\n"
+        f"▭ **Custom Buttons:** `{x10_counts['custom_buttons']}`\n"
+        f"❏ **Media Replacements:** `{x10_counts['media_replacements']}`\n"
+        f"⇊ **History Jobs:** `{x10_counts['history_jobs']}`\n"
+        f"◉ **Stats (days):** `{x10_counts['route_stats']}`"
     )
 
     buttons = [
-        [Button.inline("📢 Forwards",    b"db:forwards"),
-         Button.inline("👑 Super Users", b"db:super_users")],
-        [Button.inline("🔄 Replacements", b"db:replacements"),
-         Button.inline("🔧 Regex Rules", b"db:regex_rules")],
-        [Button.inline("🗂️ Header/Footer", b"db:header_footer"),
-         Button.inline("🗺️ Msg Map",     b"db:message_map")],
-        [Button.inline("📤 Backup to Saved Msgs", b"db:backup")],
-        [Button.inline("🔙 Back", b"menu:back")],
+        [Button.inline("☰ Forwards",    b"db:forwards"),
+         Button.inline("♛ Super Users", b"db:super_users")],
+        [Button.inline("✎ Replacements", b"db:replacements"),
+         Button.inline("§ Regex Rules", b"db:regex_rules")],
+        [Button.inline("¶ Header/Footer", b"db:header_footer"),
+         Button.inline("⊞ Msg Map",     b"db:message_map")],
+        [Button.inline("⇈ Backup to Saved Msgs", b"db:backup")],
+        [Button.inline("◄ Back", b"menu:back")],
     ]
     await event.edit(text, buttons=buttons)
 
@@ -100,35 +104,35 @@ async def show_db_overview(event):
 async def show_db_forwards(event):
     rules = get_forward_rules()
     if not rules:
-        text = "📢 **Forward Rules**\n\nKoi rule nahi hai abhi."
+        text = "☰ **Forward Rules**\n\nKoi rule nahi hai abhi."
     else:
-        lines = ["📢 **Forward Rules:**\n"]
+        lines = ["☰ **Forward Rules:**\n"]
         for i, r in enumerate(rules, 1):
-            status = "🟢" if r[2] == 1 else "🔴"
+            status = "●" if r[2] == 1 else "○"
             lines.append(f"{status} **#{i}** Source: `{r[0]}` → Target: `{r[1]}`")
         text = "\n".join(lines)
         if len(text) > 3800:
             text = text[:3800] + "\n\n_...aur bhi hain, truncated_"
 
     await event.edit(text, buttons=[
-        [Button.inline("🔄 Refresh", b"db:forwards")],
-        [Button.inline("🔙 DB Dashboard", b"menu:db")],
+        [Button.inline("↻ Refresh", b"db:forwards")],
+        [Button.inline("◄ DB Dashboard", b"menu:db")],
     ])
 
 
 async def show_db_super_users(event):
     users = get_super_users()
     if not users:
-        text = "👑 **Super Users**\n\nKoi super user nahi hai."
+        text = "♛ **Super Users**\n\nKoi super user nahi hai."
     else:
-        lines = ["👑 **Super Users:**\n"]
+        lines = ["♛ **Super Users:**\n"]
         for i, uid in enumerate(users, 1):
             lines.append(f"**{i}.** `{uid}`")
         text = "\n".join(lines)
 
     await event.edit(text, buttons=[
-        [Button.inline("🔄 Refresh", b"db:super_users")],
-        [Button.inline("🔙 DB Dashboard", b"menu:db")],
+        [Button.inline("↻ Refresh", b"db:super_users")],
+        [Button.inline("◄ DB Dashboard", b"menu:db")],
     ])
 
 
@@ -137,8 +141,8 @@ async def show_db_replacements(event):
         try:
             docs = list(mongo_db.replacements.find({}, {"_id": 0}).limit(50))
         except Exception as e:
-            await event.edit(f"❌ Error: `{e}`",
-                             buttons=[[Button.inline("🔙 DB Dashboard", b"menu:db")]])
+            await event.edit(f"✗ Error: `{e}`",
+                             buttons=[[Button.inline("◄ DB Dashboard", b"menu:db")]])
             return
     else:
         import sqlite3
@@ -150,9 +154,9 @@ async def show_db_replacements(event):
         docs = [{"source_id": r[0], "target_id": r[1], "find_text": r[2], "replace_text": r[3]} for r in rows]
 
     if not docs:
-        text = "🔄 **Replacements**\n\nKoi replacement nahi hai."
+        text = "✎ **Replacements**\n\nKoi replacement nahi hai."
     else:
-        lines = ["🔄 **Replacements** (max 50):\n"]
+        lines = ["✎ **Replacements** (max 50):\n"]
         for i, d in enumerate(docs, 1):
             tgt = f" → `{d['target_id']}`" if d.get('target_id') else ""
             lines.append(f"**{i}.** `{d['find_text']}` → `{d['replace_text']}`\n"
@@ -162,8 +166,8 @@ async def show_db_replacements(event):
             text = text[:3800] + "\n\n_...truncated_"
 
     await event.edit(text, buttons=[
-        [Button.inline("🔄 Refresh", b"db:replacements")],
-        [Button.inline("🔙 DB Dashboard", b"menu:db")],
+        [Button.inline("↻ Refresh", b"db:replacements")],
+        [Button.inline("◄ DB Dashboard", b"menu:db")],
     ])
 
 
@@ -172,13 +176,13 @@ async def show_db_regex_rules(event):
         try:
             docs = list(mongo_db.regex_rules.find({}, {"_id": 0}).sort("created_at", 1).limit(30))
         except Exception as e:
-            await event.edit(f"❌ Error: `{e}`",
-                             buttons=[[Button.inline("🔙 DB Dashboard", b"menu:db")]])
+            await event.edit(f"✗ Error: `{e}`",
+                             buttons=[[Button.inline("◄ DB Dashboard", b"menu:db")]])
             return
         if not docs:
-            text = "🔧 **Regex Rules**\n\nKoi regex rule nahi hai."
+            text = "§ **Regex Rules**\n\nKoi regex rule nahi hai."
         else:
-            lines = ["🔧 **Regex Rules:**\n"]
+            lines = ["§ **Regex Rules:**\n"]
             for i, d in enumerate(docs, 1):
                 lines.append(f"**{i}.** `{d['rule_name']}` (src:`{d['source_id']}`)"
                              f"\n   Pattern: `{d['pattern']}`"
@@ -194,9 +198,9 @@ async def show_db_regex_rules(event):
         rows = c.fetchall()
         conn.close()
         if not rows:
-            text = "🔧 **Regex Rules**\n\nKoi regex rule nahi hai."
+            text = "§ **Regex Rules**\n\nKoi regex rule nahi hai."
         else:
-            lines = ["🔧 **Regex Rules:**\n"]
+            lines = ["§ **Regex Rules:**\n"]
             for i, r in enumerate(rows, 1):
                 lines.append(f"**{i}.** `{r[1]}` (src:`{r[0]}`)"
                              f"\n   Pattern: `{r[2]}`"
@@ -206,8 +210,8 @@ async def show_db_regex_rules(event):
                 text = text[:3800] + "\n\n_...truncated_"
 
     await event.edit(text, buttons=[
-        [Button.inline("🔄 Refresh", b"db:regex_rules")],
-        [Button.inline("🔙 DB Dashboard", b"menu:db")],
+        [Button.inline("↻ Refresh", b"db:regex_rules")],
+        [Button.inline("◄ DB Dashboard", b"menu:db")],
     ])
 
 
@@ -216,8 +220,8 @@ async def show_db_header_footer(event):
         try:
             docs = list(mongo_db.header_footer.find({}, {"_id": 0}).limit(30))
         except Exception as e:
-            await event.edit(f"❌ Error: `{e}`",
-                             buttons=[[Button.inline("🔙 DB Dashboard", b"menu:db")]])
+            await event.edit(f"✗ Error: `{e}`",
+                             buttons=[[Button.inline("◄ DB Dashboard", b"menu:db")]])
             return
     else:
         import sqlite3
@@ -229,9 +233,9 @@ async def show_db_header_footer(event):
         docs = [{"source_id": r[0], "target_id": r[1], "header": r[2], "footer": r[3]} for r in rows]
 
     if not docs:
-        text = "🗂️ **Header/Footer**\n\nKoi header/footer set nahi hai."
+        text = "¶ **Header/Footer**\n\nKoi header/footer set nahi hai."
     else:
-        lines = ["🗂️ **Header/Footer** (max 30):\n"]
+        lines = ["¶ **Header/Footer** (max 30):\n"]
         for i, d in enumerate(docs, 1):
             h = (d.get("header") or "—")[:40]
             f = (d.get("footer") or "—")[:40]
@@ -243,8 +247,8 @@ async def show_db_header_footer(event):
             text = text[:3800] + "\n_...truncated_"
 
     await event.edit(text, buttons=[
-        [Button.inline("🔄 Refresh", b"db:header_footer")],
-        [Button.inline("🔙 DB Dashboard", b"menu:db")],
+        [Button.inline("↻ Refresh", b"db:header_footer")],
+        [Button.inline("◄ DB Dashboard", b"menu:db")],
     ])
 
 
@@ -254,8 +258,8 @@ async def show_db_message_map(event):
             total = mongo_db.message_map.count_documents({})
             sample = list(mongo_db.message_map.find({}, {"_id": 0}).limit(10))
         except Exception as e:
-            await event.edit(f"❌ Error: `{e}`",
-                             buttons=[[Button.inline("🔙 DB Dashboard", b"menu:db")]])
+            await event.edit(f"✗ Error: `{e}`",
+                             buttons=[[Button.inline("◄ DB Dashboard", b"menu:db")]])
             return
     else:
         import sqlite3
@@ -267,7 +271,7 @@ async def show_db_message_map(event):
         conn.close()
         sample = [{"source_id": r[0], "source_msg_id": r[1], "target_id": r[2], "target_msg_id": r[3]} for r in rows]
 
-    lines = [f"🗺️ **Message Map** (Total: `{total}` entries)\n",
+    lines = [f"⊞ **Message Map** (Total: `{total}` entries)\n",
              "_Showing last 10 entries:_\n"]
     for d in sample:
         lines.append(f"Src:`{d['source_id']}`/Msg:`{d['source_msg_id']}` → "
@@ -275,8 +279,8 @@ async def show_db_message_map(event):
     text = "\n".join(lines)
 
     await event.edit(text, buttons=[
-        [Button.inline("🔄 Refresh", b"db:message_map")],
-        [Button.inline("🔙 DB Dashboard", b"menu:db")],
+        [Button.inline("↻ Refresh", b"db:message_map")],
+        [Button.inline("◄ DB Dashboard", b"menu:db")],
     ])
 
 
@@ -284,7 +288,7 @@ async def show_db_message_map(event):
 
 async def do_db_backup(event):
     """Export all MongoDB collections as JSON and send to Saved Messages."""
-    await event.edit("⏳ **Backup ban raha hai...**\n_Please wait..._")
+    await event.edit("◔ **Backup ban raha hai...**\n_Please wait..._")
 
     import json, datetime, os
 
@@ -307,8 +311,8 @@ async def do_db_backup(event):
                 json.dump(backup_data, f, ensure_ascii=False, indent=2, default=str)
 
             caption = (
-                f"📦 **MongoDB Backup**\n"
-                f"🕐 `{timestamp}`\n\n"
+                f"▣ **MongoDB Backup**\n"
+                f"◷ `{timestamp}`\n\n"
                 f"Collections exported:\n"
                 + "\n".join(f"• `{k}`: {len(v)} records" for k, v in backup_data.items())
             )
@@ -331,7 +335,7 @@ async def do_db_backup(event):
             backup_path = f"data/sqlite_backup_{timestamp}.json"
             with open(backup_path, "w", encoding="utf-8") as f:
                 json.dump(backup_data, f, ensure_ascii=False, indent=2, default=str)
-            caption = (f"📦 **SQLite Backup**\n🕐 `{timestamp}`\n\n"
+            caption = (f"▣ **SQLite Backup**\n◷ `{timestamp}`\n\n"
                        + "\n".join(f"• `{k}`: {len(v)} records" for k, v in backup_data.items()))
 
         # Send to the user who clicked the button via Assistant Bot
@@ -344,18 +348,18 @@ async def do_db_backup(event):
             pass
 
         await event.edit(
-            f"✅ **Backup Successfully Sent!**\n\n"
-            f"📁 File: `{os.path.basename(backup_path)}`\n"
-            f"📩 Aapko backup file isi chat me bhej di gayi hai.",
+            f"✓ **Backup Successfully Sent!**\n\n"
+            f"❑ File: `{os.path.basename(backup_path)}`\n"
+            f"❱ Aapko backup file isi chat me bhej di gayi hai.",
             buttons=[
-                [Button.inline("🔙 DB Dashboard", b"menu:db")],
+                [Button.inline("◄ DB Dashboard", b"menu:db")],
             ]
         )
     except Exception as e:
         logger.error(f"Backup error: {e}", exc_info=True)
         await event.edit(
-            f"❌ **Backup failed!**\n`{e}`",
-            buttons=[[Button.inline("🔙 DB Dashboard", b"menu:db")]]
+            f"✗ **Backup failed!**\n`{e}`",
+            buttons=[[Button.inline("◄ DB Dashboard", b"menu:db")]]
         )
 
 
@@ -398,8 +402,8 @@ async def _run_daily_backup(bot_client):
             json.dump(backup_data, f, ensure_ascii=False, indent=2, default=str)
 
         caption = (
-            f"📅 **TeleFlow Daily Backup**\n"
-            f"🕐 `{timestamp}`\n\n"
+            f"▤ **TeleFlow Daily Backup**\n"
+            f"◷ `{timestamp}`\n\n"
             "Collections:\n"
             + "\n".join(f"• `{k}`: {len(v)} records" for k, v in backup_data.items())
         )
@@ -416,7 +420,7 @@ async def _run_daily_backup(bot_client):
             try:
                 await bot_client.send_file(
                     config.OWNER_ID, backup_path,
-                    caption=caption + "\n\n🔒 _Owner ko bheja gaya daily backup._",
+                    caption=caption + "\n\n♛ _Owner ko bheja gaya daily backup._",
                     force_document=True
                 )
                 logger.info(f"Daily backup sent to owner ({config.OWNER_ID}) via Assistant Bot.")

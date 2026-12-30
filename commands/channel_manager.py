@@ -55,13 +55,13 @@ def register(client):
         source_raw = event.pattern_match.group(1)
         target_raw = event.pattern_match.group(2)
         
-        status_msg = await respond(event, "🔄 *Resolving chat entities...*")
+        status_msg = await respond(event, "◔ *Resolving chat entities...*")
         try:
             from core.client import client as userbot_client
             source_id = await resolve_chat(userbot_client, source_raw)
             target_id = await resolve_chat(userbot_client, target_raw)
         except Exception as e:
-            await edit_or_reply(status_msg, f"❌ **Failed to resolve chats!**\nError: `{e}`", event)
+            await edit_or_reply(status_msg, f"✗ **Failed to resolve chats!**\nError: `{e}`", event)
             return
             
         success = add_forward_rule(source_id, target_id)
@@ -70,13 +70,13 @@ def register(client):
             from database.database import init_media_filters
             init_media_filters(source_id, target_id)
             await edit_or_reply(status_msg, 
-                f"✅ **Forwarding Rule Added!**\n"
+                f"✓ **Forwarding Rule Added!**\n"
                 f"• **Source:** `{source_id}` (from `{source_raw}`)\n"
                 f"• **Target:** `{target_id}` (from `{target_raw}`)",
                 event
             )
         else:
-            await edit_or_reply(status_msg, "❌ **Database error!** Failed to save rule.", event)
+            await edit_or_reply(status_msg, "✗ **Database error!** Failed to save rule.", event)
 
     @client.on(events.NewMessage(pattern=r'^[./]remove\s+(\S+)\s+(\S+)'))
     @authorized_only()
@@ -84,7 +84,7 @@ def register(client):
         source_raw = event.pattern_match.group(1)
         target_raw = event.pattern_match.group(2)
         
-        status_msg = await respond(event, "🔄 *Resolving chat entities...*")
+        status_msg = await respond(event, "◔ *Resolving chat entities...*")
         try:
             from core.client import client as userbot_client
             source_id = await resolve_chat(userbot_client, source_raw)
@@ -95,33 +95,33 @@ def register(client):
                 source_id = int(source_raw)
                 target_id = int(target_raw)
             except ValueError:
-                await edit_or_reply(status_msg, f"❌ **Failed to resolve chats!**\nError: `{e}`", event)
+                await edit_or_reply(status_msg, f"✗ **Failed to resolve chats!**\nError: `{e}`", event)
                 return
                 
         success = remove_forward_rule(source_id, target_id)
         route_config.invalidate_route()
         if success:
             await edit_or_reply(status_msg, 
-                f"🗑️ **Forwarding Rule Removed!**\n"
+                f"⊘ **Forwarding Rule Removed!**\n"
                 f"• **Source:** `{source_id}`\n"
                 f"• **Target:** `{target_id}`",
                 event
             )
         else:
-            await edit_or_reply(status_msg, "❌ **Rule not found** or database error.", event)
+            await edit_or_reply(status_msg, "✗ **Rule not found** or database error.", event)
 
     @client.on(events.NewMessage(pattern=r'^[./]list$'))
     @authorized_only()
     async def list_handler(event):
         rules = get_forward_rules()
         if not rules:
-            await respond(event, "ℹ️ **No forwarding rules found.** Use `.add <source> <target>` to add one.")
+            await respond(event, "∅ **No forwarding rules found.** Use `.add <source> <target>` to add one.")
             return
             
-        response = "📋 **Active Forwarding Rules:**\n\n"
+        response = "❐ **Active Forwarding Rules:**\n\n"
         for idx, (source, target, active) in enumerate(rules, 1):
-            status = "🟢" if active else "🔴"
-            response += f"{idx}. {status} `{source}` ➡️ `{target}`\n"
+            status = "●" if active else "○"
+            response += f"{idx}. {status} `{source}` → `{target}`\n"
             
         await respond(event, response)
 
@@ -138,10 +138,10 @@ def register(client):
         total_count = len(rules)
         
         response = (
-            "📊 **TeleFlow Status**\n\n"
+            "⊙ **TeleFlow Status**\n\n"
             f"• **Uptime:** `{uptime}`\n"
             f"• **Active Rules:** `{active_count}`\n"
             f"• **Total Rules:** `{total_count}`\n"
-            f"• **Database:** `Connected` ✅"
+            f"• **Database:** `Connected` ✓"
         )
         await respond(event, response)

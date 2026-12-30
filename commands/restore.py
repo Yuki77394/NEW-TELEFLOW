@@ -23,20 +23,20 @@ from core.logger import logger
 def _format_report(report: dict, source: str) -> str:
     """Formats a restore report as a Telegram message."""
     lines = [
-        "✅ **Database Restore Successful!**\n",
-        f"📂 **Source:** `{source}`\n",
+        "✓ **Database Restore Successful!**\n",
+        f"❑ **Source:** `{source}`\n",
         "━━━━━━━━━━━━━━━━━━━",
-        "📊 **Restored Data:**\n",
+        "◉ **Restored Data:**\n",
     ]
     icons = {
-        "forwards":      "📢",
-        "super_users":   "👑",
-        "replacements":  "🔄",
-        "header_footer": "🗂️",
-        "regex_rules":   "🔧",
-        "media_filters": "🎛️",
-        "chat_settings": "⚙️",
-        "message_map":   "🗺️",
+        "forwards":      "☰",
+        "super_users":   "♛",
+        "replacements":  "✎",
+        "header_footer": "¶",
+        "regex_rules":   "§",
+        "media_filters": "▦",
+        "chat_settings": "◈",
+        "message_map":   "⊞",
     }
     total = 0
     for col, count in report.items():
@@ -44,7 +44,7 @@ def _format_report(report: dict, source: str) -> str:
         lines.append(f"{icon} **{col}**: `{count}` records")
         total += count
     lines.append(f"\n━━━━━━━━━━━━━━━━━━━")
-    lines.append(f"📦 **Total records restored:** `{total}`")
+    lines.append(f"▣ **Total records restored:** `{total}`")
     return "\n".join(lines)
 
 
@@ -93,7 +93,7 @@ def register(client):
         if not await is_owner(event):
             return  # Silently ignore non-owners
 
-        status_msg = await event.reply("🔍 **Restore process started...**\n_Please wait..._")
+        status_msg = await event.reply("◔ **Restore process started...**\n_Please wait..._")
 
         try:
             replied = await event.get_reply_message()
@@ -110,13 +110,13 @@ def register(client):
 
                 if not file_name or not file_name.endswith(".json"):
                     await status_msg.edit(
-                        "❌ **Invalid file!**\n\n"
+                        "✗ **Invalid file!**\n\n"
                         "Sirf `.json` backup files hi restore ki ja sakti hain.\n"
                         "Please ek valid TeleFlow backup JSON file par reply karein."
                     )
                     return
 
-                await status_msg.edit(f"⬇️ **Downloading:** `{file_name}`...\n_Validating..._")
+                await status_msg.edit(f"⇊ **Downloading:** `{file_name}`...\n_Validating..._")
                 data_bytes = await client.download_media(replied.media, bytes)
                 report = await _restore_from_bytes(data_bytes)
                 await status_msg.edit(_format_report(report, f"Replied file: {file_name}"))
@@ -125,7 +125,7 @@ def register(client):
             # ── Case 2: No reply — search Saved Messages ──────────────────────
             else:
                 await status_msg.edit(
-                    "🔍 **Saved Messages mein dhundh raha hoon...**\n"
+                    "◔ **Saved Messages mein dhundh raha hoon...**\n"
                     "_Latest TeleFlow backup JSON file search ho rahi hai..._"
                 )
                 # Get userbot client (could be same client or separate)
@@ -138,19 +138,19 @@ def register(client):
 
                 if backup_msg is None:
                     await status_msg.edit(
-                        "❌ **Koi backup nahi mila!**\n\n"
+                        "✗ **Koi backup nahi mila!**\n\n"
                         "Aapke **Saved Messages** mein koi TeleFlow backup JSON file nahi mili.\n\n"
                         "**Kya karein:**\n"
-                        "1️⃣ Bot ke main menu mein jaayein.\n"
-                        "2️⃣ **🗄️ DB Dashboard** → **📤 Backup to Saved Msgs** click karein.\n"
-                        "3️⃣ Backup file send hone ke baad dobara `/restore` try karein.\n\n"
+                        "① Bot ke main menu mein jaayein.\n"
+                        "② **▣ DB Dashboard** → **⇈ Backup to Saved Msgs** click karein.\n"
+                        "③ Backup file send hone ke baad dobara `/restore` try karein.\n\n"
                         "**Ya:** Kisi backup file par **reply karke** `/restore` bhejein."
                     )
                     return
 
                 await status_msg.edit(
-                    f"📂 **Backup mila:** `{file_name}`\n"
-                    f"⬇️ **Download aur restore ho raha hai...**"
+                    f"❑ **Backup mila:** `{file_name}`\n"
+                    f"⇊ **Download aur restore ho raha hai...**"
                 )
                 data_bytes = await userbot_client.download_media(backup_msg.media, bytes)
                 report = await _restore_from_bytes(data_bytes)
@@ -159,10 +159,10 @@ def register(client):
 
         except ValueError as ve:
             await status_msg.edit(
-                f"❌ **Restore Failed — Invalid Backup!**\n\n`{ve}`\n\n"
+                f"✗ **Restore Failed — Invalid Backup!**\n\n`{ve}`\n\n"
                 "Please ek valid TeleFlow backup JSON file use karein."
             )
             logger.warning(f"Restore validation error: {ve}")
         except Exception as e:
-            await status_msg.edit(f"❌ **Restore Failed!**\n\n`{e}`")
+            await status_msg.edit(f"✗ **Restore Failed!**\n\n`{e}`")
             logger.error(f"Restore error: {e}", exc_info=True)

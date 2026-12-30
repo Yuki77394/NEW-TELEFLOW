@@ -7,10 +7,10 @@ def register(client):
     @authorized_only()
     async def join_handler(event):
         invite_input = event.pattern_match.group(1)
-        status_msg = await respond(event, "🔄 *Attempting to join chat...*")
+        status_msg = await respond(event, "◔ *Attempting to join chat...*")
         try:
             from core.client import client as userbot_client
             result = await perform_join(userbot_client, invite_input)
             await edit_or_reply(status_msg, result, event)
         except Exception as e:
-            await edit_or_reply(status_msg, f"❌ **Failed to join!**\nError: `{e}`", event)
+            await edit_or_reply(status_msg, f"✗ **Failed to join!**\nError: `{e}`", event)

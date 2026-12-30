@@ -43,7 +43,7 @@ Everything below is implemented and covered by the automated test suite (`tests/
 
 ## Platform
 * SQLite **and** MongoDB backends with identical behaviour; additive, versioned migrations
-* Assistant Bot dashboard: 🛣️ Routes & Settings hub with dedicated screens for every feature, pagination, confirmation dialogs, empty states
+* Assistant Bot dashboard: ◆ Manage Routes hub with dedicated screens for every feature, pagination, confirmation dialogs, empty states — rendered in bold small caps with plain Unicode symbols
 * Statistics: sent / failed / skipped per route per day, success rates, daily series
 * Backup / restore covering legacy and X10 collections; owner-only super-user management
 * No new blocking calls on the event loop: route configuration is cached, database work runs off-loop

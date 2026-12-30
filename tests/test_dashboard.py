@@ -14,14 +14,18 @@ Assistant-Bot dashboard integrity:
 import asyncio
 
 import pytest
+import regex
+from telethon.extensions import markdown
+from telethon.tl import types as T
 
 import assistant.x10_dashboard as dash
 import assistant.x10_conversation as wiz
 import assistant.menu as menu
+from core import typography
 from assistant import callbacks as legacy_callbacks
 from database import database as db, extensions as ext
 from modules import route_config, history_clone
-from tests.fake_events import FakeCallbackEvent, rows_to_data
+from tests.fake_events import FakeCallbackEvent, rows_to_data, button_data
 from tests.fakes import FakeClient, FakeMessage, photo_message
 
 A, B, C, D = -1001, -1002, -1003, -1004
@@ -162,7 +166,7 @@ async def test_super_user_can_use_dashboard_but_not_super_user_menu(bot):
     assert ev.edits and "Forwarding Routes" in ev.edits[-1][0]
     ev = FakeCallbackEvent(b"menu:super_users", sender_id=42)
     await bot.trigger("CallbackQuery", ev)
-    assert ev.answers[-1][0] == "⚠️ Only the owner can manage Super Users!" and not ev.edits
+    assert ev.answers[-1][0] == "▲ Only the owner can manage Super Users!" and not ev.edits
     ev = FakeCallbackEvent(b"su_add_start", sender_id=42)
     await bot.trigger("CallbackQuery", ev)
     assert ev.answers[-1][1] is True and not ev.edits
@@ -240,7 +244,7 @@ async def test_keyword_and_sender_management_through_callbacks(bot):
     await click(rm)
     assert ext.get_route_settings(A, B)["senders"]["block"] == []
     ev = await click(f"x10:krm:{A}:{B}:block:deadbeef")                   # stale hash → alert, no change
-    assert ev.answers[-1][0] == "❌ Not found" and ev.answers[-1][1] is True
+    assert ev.answers[-1][0] == "✗ Not found" and ev.answers[-1][1] is True
 
 
 @pytest.mark.asyncio
@@ -258,7 +262,8 @@ async def test_button_management_through_callbacks(bot):
     assert [b["label"] for b in ext.get_custom_buttons(A, B)] == ["Second", "First"]
     ev = await click(f"x10:btdel:{bid2}")
     assert [b["label"] for b in ext.get_custom_buttons(A, B)] == ["First"]
-    assert "Back to Route" in "".join(b.text for r in ev.edits[-1][1] for b in r)
+    # button labels are rendered in small caps
+    assert typography.small_caps("◄ Back to Route") in "".join(b.text for r in ev.edits[-1][1] for b in r)
 
 
 @pytest.mark.asyncio
@@ -282,7 +287,7 @@ async def test_clone_screen_start_stop_resume(bot, monkeypatch):
     job = ext.get_history_job(jobs[0])
     assert job["status"] == "done" and job["pending_ids"] == []        # nothing in the fake source → finishes
     ev = await click(f"x10:clstop:{jobs[2]}")
-    assert ev.answers[-1][0] == "ℹ️ Job is not running"
+    assert ev.answers[-1][0] == "∅ Job is not running"
 
 
 # ─── wizards ────────────────────────────────────────────────────────────────
@@ -407,3 +412,150 @@ def test_media_filter_menu_lists_every_kind_and_links_back(sqlite_db):
     data = rows_to_data(rows)
     assert all(f"mf_toggle:{A}:{B}:{c}" in data for c in MEDIA_FILTER_COLUMNS)
     assert f"x10:flt:{A}:{B}" in data and f"target_detail:{A}:{B}" in data
+
+
+# ─── dashboard layout, /start flow and typography ───────────────────────────
+
+class FakeBotMessage:
+    """Incoming message in the Assistant Bot chat; replies are recorded."""
+    def __init__(self, text, sender_id=1, client=None):
+        self.text, self.sender_id, self.out, self.client = text, sender_id, False, client
+        self.responses = []
+
+    async def respond(self, text=None, buttons=None, **kw):
+        self.responses.append((text, buttons))
+
+    async def reply(self, text=None, **kw):
+        self.responses.append((text, None))
+
+
+IS_EMOJI = regex.compile(r"\p{Emoji}")
+
+
+def emoji_chars(text):
+    """Emoji characters outside code spans (code may show a user's own text)."""
+    plain, entities = markdown.parse(text)
+    raw = plain.encode("utf-16-le")
+    for e in sorted((e for e in entities if isinstance(e, T.MessageEntityCode)), key=lambda e: -e.offset):
+        a, b = 2 * e.offset, 2 * (e.offset + e.length)
+        plain = raw[:a].decode("utf-16-le") + raw[b:].decode("utf-16-le")
+        raw = plain.encode("utf-16-le")
+    return sorted({c for c in plain.replace("\ufe0f", "") if ord(c) > 127 and IS_EMOJI.match(c)})
+
+
+def code_spans(markdown_text):
+    plain, entities = markdown.parse(markdown_text)
+    raw = plain.encode("utf-16-le")
+    return [raw[2 * e.offset:2 * (e.offset + e.length)].decode("utf-16-le")
+            for e in entities if isinstance(e, T.MessageEntityCode)]
+
+
+def test_main_menu_is_six_buttons_in_three_rows():
+    rows = menu.MAIN_MENU_BUTTONS
+    assert len(rows) == 3 and all(len(row) == 2 for row in rows)
+    assert rows_to_data(rows) == ["x10:routes:0", "x10:statsall:7", "menu:join", "menu:status",
+                                  "menu:super_users", "menu:db"]                 # callback data unchanged
+    assert [b.text for row in rows for b in row] == [typography.small_caps(x) for x in (
+        "◆ Manage Routes", "◉ Statistics", "⊕ Join Chat", "⊙ System Status", "♛ Super Users", "▣ DB Dashboard")]
+    assert "menu:chats_src" not in rows_to_data(rows)                           # only the button is gone
+    text = menu.dashboard_text()
+    assert text.startswith(menu.MAIN_MENU_TEXT) and text.endswith("\u200b")     # fitted to the keyboard
+    plain, ents = typography.MODE.parse(text)
+    assert not emoji_chars(plain) and isinstance(ents[0], T.MessageEntityBold)
+
+
+@pytest.mark.asyncio
+async def test_start_replies_with_the_dashboard_only(bot, monkeypatch):
+    import core.client, commands.start
+    monkeypatch.setattr(core.client, "bot_client", bot)                # an Assistant Bot is configured
+    menu.register(bot)
+    commands.start.register(bot)                                       # → registers no welcome handler
+    ev = FakeBotMessage("/start", client=bot)
+    await bot.trigger("NewMessage", ev)
+    assert len(ev.responses) == 1                                      # exactly one message
+    text, rows = ev.responses[0]
+    assert rows is menu.MAIN_MENU_BUTTONS
+    assert text.startswith("▣ **Welcome to TeleFlow Control Dashboard!**")
+    ev = FakeBotMessage("/start", sender_id=42, client=bot)          # unauthorized: silent
+    await bot.trigger("NewMessage", ev)
+    assert ev.responses == []
+
+
+@pytest.mark.asyncio
+async def test_start_without_assistant_bot_keeps_the_welcome_text(fake_client, monkeypatch):
+    """No BOT_TOKEN → no dashboard exists; /start still answers as before."""
+    import core.client, core.permissions, commands.start
+    monkeypatch.setattr(core.client, "bot_client", None)
+    monkeypatch.setattr(core.client, "client", fake_client)
+    monkeypatch.setattr(core.permissions, "OWNER_ID", 1)
+    commands.start.register(fake_client)
+    ev = FakeBotMessage("/start", client=fake_client)
+    await fake_client.trigger("NewMessage", ev)
+    assert len(ev.responses) == 1 and "TeleFlow Assistant Bot" in ev.responses[0][0]
+
+
+@pytest.mark.asyncio
+async def test_manage_chats_screens_still_work_without_their_button(bot, fake_client):
+    async def get_dialogs():
+        return [type("Dialog", (), {"is_channel": True, "is_group": False, "name": "News", "id": -1001})(),
+                type("Dialog", (), {"is_channel": False, "is_group": True, "name": "Team", "id": -1002})()]
+    fake_client.get_dialogs = get_dialogs
+    ev = FakeCallbackEvent(b"menu:chats_src", sender_id=1)             # handler kept
+    await bot.trigger("CallbackQuery", ev)
+    assert "Select a Chat to Manage" in ev.edits[-1][0] and "chat_detail:-1001" in rows_to_data(ev.edits[-1][1])
+    ev = FakeCallbackEvent(b"chat_detail:-1001", sender_id=1)
+    await bot.trigger("CallbackQuery", ev)
+    assert "Plain Replacements" in ev.edits[-1][0] and "chat_plain:-1001" in rows_to_data(ev.edits[-1][1])
+
+
+@pytest.mark.asyncio
+async def test_db_overview_lists_every_collection_count(bot):
+    populated()                                                        # used to raise NameError
+    ev = FakeCallbackEvent(b"menu:db", sender_id=1)
+    await bot.trigger("CallbackQuery", ev)
+    text = ev.edits[-1][0]
+    for label in ("Forward Rules", "Super Users", "Replacements", "Header/Footer", "Regex Rules", "Media Filters",
+                  "Message Map", "Chat Settings", "Route Settings", "Custom Buttons", "Media Replacements",
+                  "History Jobs", "Stats (days)"):
+        assert f"**{label}:**" in text, label
+    assert "History Jobs:** `3`" in text and "Custom Buttons:** `1`" in text
+
+
+def test_every_screen_and_button_uses_the_bot_typography(sqlite_db):
+    populated()
+    route = route_config.load_route(A, B)
+    screens = all_screens()
+    for name, rows in screens.items():
+        for row in rows:
+            for b in row:
+                assert not emoji_chars(b.text), (name, b.text)
+                if not button_data(b).startswith(("x10:krm:", "x10:sdrm:")):         # keyword/sender rows show user data verbatim
+                    assert typography.small_caps(b.text) == b.text, (name, b.text)      # styled once, never twice
+    texts = [menu.MAIN_MENU_TEXT, dash.routes_view(db.get_forward_rules(), 0)[0],
+             dash.hub_view(route)[0], dash.forwarding_view(route)[0], dash.filters_view(route)[0],
+             dash.conditions_view(route)[0], dash.keywords_view(route)[0], dash.senders_view(route)[0],
+             dash.text_view(route)[0], dash.buttons_view(route)[0], dash.sync_view(route)[0],
+             dash.media_replace_view(route)[0], dash.clone_view(route, ext.get_history_jobs(A, B))[0],
+             dash.stats_text(route), dash.all_stats_view(7)[0]]
+    for text in texts:
+        plain, ents = typography.MODE.parse(text)
+        assert not emoji_chars(plain), plain
+        assert len(ents) <= 100
+        assert code_spans(text) == code_spans(markdown.unparse(plain, [e for e in ents if not isinstance(e, T.MessageEntityBold)]))
+
+
+@pytest.mark.asyncio
+async def test_help_reference_keeps_every_command_clickable(fake_client, monkeypatch):
+    import core.permissions, commands.help
+    monkeypatch.setattr(core.permissions, "OWNER_ID", 1)
+    fake_client.handlers.pop("NewMessage", None)
+    commands.help.register(fake_client)
+    ev = FakeBotMessage("/help", client=fake_client)
+    await fake_client.trigger("NewMessage", ev)
+    text = ev.responses[-1][0]
+    assert "Owner-Only Commands" in text                                  # owner sees everything
+    assert not emoji_chars(text)                                          # outside the user's own code example
+    plain, ents = typography.MODE.parse(text)
+    assert len(ents) <= 100                                               # Telegram's entity ceiling
+    assert code_spans(text) == code_spans(markdown.unparse(plain, ents))
+    assert "/start" in plain and "@AsHackerassr" in plain                 # links/commands stay exact

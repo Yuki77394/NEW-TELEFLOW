@@ -45,22 +45,28 @@ migration notes, measurements and test results are in **[INTEGRATION_REPORT.md](
 
 ### 0.2 Dashboard map
 
-**/start → 🛣️ Routes & Settings** → tap a route:
+`/start` opens the Control Dashboard (six buttons in three rows; every bot text is rendered in bold small caps with plain Unicode symbols instead of emoji):
 
 ```
-Route hub  ── ▶️ Resume / ⏸️ Pause, 📊 Statistics
- ├─ 🚦 Forwarding        mode (copy / native forward) · source buttons mode · delay
- ├─ 🔎 Filters           media types (13 kinds) · keywords · senders · conditions (urls / tg links / buttons / caption)
- ├─ ✏️ Text & Formatting @mentions / web / Telegram links keep-remove-replace · remove links · remove text · bold · small caps · fonts
+◆ Manage Routes   │ ◉ Statistics       ⊕ Join Chat   │ ⊙ System Status       ♛ Super Users │ ▣ DB Dashboard
+```
+
+**◆ Manage Routes** → tap a route:
+
+```
+Route hub  ── ▸ Resume / ▮▮ Pause, ◉ Statistics
+ ├─ ⇄ Forwarding        mode (copy / native forward) · source buttons mode · delay
+ ├─ ◈ Filters           media types (13 kinds) · keywords · senders · conditions (urls / tg links / buttons / caption)
+ ├─ ✎ Text & Formatting @mentions / web / Telegram links keep-remove-replace · remove links · remove text · bold · small caps · fonts
  │                        + the original Replacements / Regex / Header-Footer screens
- ├─ 🔘 Buttons           custom destination buttons (add / edit / delete / reorder) · source-button mode
- ├─ 🔁 Synchronization   edits · deletions · replies · pins · reactions
- ├─ 🖼️ Media Replace     per kind: set file / preview / remove
- ├─ 📥 History Cloning   start (count) · progress · stop · resume · error report
- └─ 📋 Duplicate · 🔄 Reset · 🗑️ Delete (confirmed)
+ ├─ ▭ Buttons           custom destination buttons (add / edit / delete / reorder) · source-button mode
+ ├─ ⇌ Synchronization   edits · deletions · replies · pins · reactions
+ ├─ ❏ Media Replace     per kind: set file / preview / remove
+ ├─ ⇊ History Cloning   start (count) · progress · stop · resume · error report
+ └─ ❐ Duplicate · ↺ Reset · ⊘ Delete (confirmed)
 ```
 
-**/start → 📈 Statistics** — totals, success rate and per-route figures for 7 / 30 / 365 days.
+**◉ Statistics** — totals, success rate and per-route figures for 7 / 30 / 365 days.
 
 ### 0.3 Route settings (defaults = the original behaviour)
 
@@ -269,10 +275,15 @@ UserBot commands are prefixed with `.` or `/` and can be executed by the authori
 The Assistant Bot provides a touch-friendly interface via inline keyboards. Send `/start` to the Bot to access the control panel.
 
 ### 5.1 Main Control Dashboard
-*   **Manage Chats**: View all channels/groups where the UserBot is currently joined. Select a chat to open its detail page.
+`/start` replies with the dashboard only. Six buttons in three rows:
+*   **Manage Routes**: The X10 route hub (routes list, filters, formatting, buttons, sync, media replacement, cloning, statistics).
+*   **Statistics**: Totals and per-route figures for 7 / 30 / 365 days.
 *   **Join Chat**: Command the UserBot to join a new channel/group via invite link or username.
 *   **System Status**: View live stats, uptime, rule states, and userbot health.
 *   **Super Users**: Add/remove authorized users who can control the Bot.
+*   **DB Dashboard**: Collection counts, record viewers and backup to Saved Messages.
+
+The former **Manage Chats** entry (chat picker → chat detail page) is no longer on the dashboard. Its screens are kept and still open from a route: **✎ Text & Formatting → ¶ Header / Footer** shows the same Forwarding Link Details page (header/footer, per-target replacements, regex rules, media filters).
 
 ### 5.2 Target Link Detail Page
 Clicking a source chat and selecting a configured target opens the **Forwarding Link Details** menu:
@@ -283,14 +294,14 @@ Clicking a source chat and selecting a configured target opens the **Forwarding 
 5.  **Delete Target Link**: Instantly destroy the target link.
 
 ### 5.3 Media Filters Menu (13 toggles)
-This screen lets you toggle ON (🟢) or OFF (🔴) what content gets sent to this specific target:
-*   **Text 🟢/🔴**: Text-only messages.
-*   **Sticker 🟢/🔴**: Sticker forwards.
-*   **Photo 🟢/🔴**: Photo images.
-*   **Audio 🟢/🔴**: Music/voice files.
-*   **Video 🟢/🔴**: Standard videos.
-*   **GIF 🟢/🔴**: Silent looping animated files.
-*   **Inline Buttons 🟢/🔴**: Converts links/buttons inside incoming messages.
+This screen lets you toggle ON (●) or OFF (○) what content gets sent to this specific target:
+*   **Text ●/○**: Text-only messages.
+*   **Sticker ●/○**: Sticker forwards.
+*   **Photo ●/○**: Photo images.
+*   **Audio ●/○**: Music/voice files.
+*   **Video ●/○**: Standard videos.
+*   **GIF ●/○**: Silent looping animated files.
+*   **Inline Buttons ●/○**: Converts links/buttons inside incoming messages.
 
 ---
 
@@ -299,14 +310,14 @@ This screen lets you toggle ON (🟢) or OFF (🔴) what content gets sent to th
 ### 6.1 Inline Buttons to Markdown Conversion
 Because Telegram UserBots represent standard human accounts, they cannot natively attach interactive inline keyboards (`reply_markup`) to outgoing messages (Telegram restricts this privilege to actual bots).
 
-To solve this, when **Inline Buttons** filter is set to **ON** (🟢):
+To solve this, when **Inline Buttons** filter is set to **ON** (●):
 1.  TeleFlow scans incoming messages for `ReplyInlineMarkup`.
 2.  It parses button rows and checks button types.
 3.  If a URL button (`KeyboardButtonUrl`) is found, it converts it to: `[Button Label](URL)`.
 4.  Other buttons are converted to labeled text: `[Button Label]`.
 5.  All labels are joined (separated by ` | ` for the same row) and appended at the bottom of the forwarded text or media caption.
 
-*If set to **OFF** (🔴), buttons are completely stripped from the forwarded message.*
+*If set to **OFF** (○), buttons are completely stripped from the forwarded message.*
 
 ### 6.2 GIF Detection & Forwarding
 GIFs in Telegram are not sent as simple videos; they are technically silent `Document` objects with the `DocumentAttributeAnimated` attribute. TeleFlow accurately checks this attribute:

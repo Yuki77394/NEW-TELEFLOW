@@ -1,8 +1,9 @@
 import time
 import datetime
 import base64
-from telethon import events, Button
-from assistant.menu import is_bot_owner, MAIN_MENU_TEXT, MAIN_MENU_BUTTONS
+from telethon import events
+from core.typography import Button
+from assistant.menu import is_bot_owner, dashboard_text, MAIN_MENU_BUTTONS
 from database.database import (
     get_forward_rules, remove_forward_rule,
     get_replacements, remove_replacement,
@@ -46,37 +47,37 @@ def _decode(b64: str) -> str:
 # ─── Screen builders ─────────────────────────────────────────────────────────
 
 async def show_menu(event):
-    await event.edit(MAIN_MENU_TEXT, buttons=MAIN_MENU_BUTTONS)
+    await event.edit(dashboard_text(), buttons=MAIN_MENU_BUTTONS)
 
 
 async def show_active_rules(event):
     rules = get_forward_rules()
     if not rules:
         await event.edit(
-            "📋 **Active Forwarding Rules:**\n\n_No rules configured yet._",
-            buttons=[[Button.inline("🔙 Back", b"menu:back")]]
+            "❐ **Active Forwarding Rules:**\n\n_No rules configured yet._",
+            buttons=[[Button.inline("◄ Back", b"menu:back")]]
         )
         return
 
-    await event.edit("🔄 *Fetching chat details…*")
+    await event.edit("◔ *Fetching chat details…*")
     from core.client import client
 
-    text = "📋 **Active Forwarding Rules:**\n\n"
+    text = "❐ **Active Forwarding Rules:**\n\n"
     buttons = []
     for idx, (source, target, active) in enumerate(rules, 1):
         src_name = await get_chat_name(client, source)
         tgt_name = await get_chat_name(client, target)
-        status = "🟢" if active else "🔴"
+        status = "●" if active else "○"
         text += (
             f"**Rule #{idx}** {status}\n"
-            f"🔹 **Source:** {src_name} (`{source}`)\n"
-            f"🔸 **Target:** {tgt_name} (`{target}`)\n\n"
+            f"◆ **Source:** {src_name} (`{source}`)\n"
+            f"◎ **Target:** {tgt_name} (`{target}`)\n\n"
         )
         buttons.append([
-            Button.inline(f"❌ Delete Rule #{idx}", f"delete:{source}:{target}".encode())
+            Button.inline(f"✗ Delete Rule #{idx}", f"delete:{source}:{target}".encode())
         ])
 
-    buttons.append([Button.inline("🔙 Back", b"menu:back")])
+    buttons.append([Button.inline("◄ Back", b"menu:back")])
     await event.edit(text, buttons=buttons)
 
 
@@ -86,13 +87,13 @@ async def show_status(event):
     active_count = sum(1 for r in rules if r[2] == 1)
 
     from core.client import client
-    ub_status = "🟢 Online" if client.is_connected() else "🔴 Offline"
+    ub_status = "● Online" if client.is_connected() else "○ Offline"
 
     from database.database import get_db_status
     db_name, db_latency = get_db_status()
 
     text = (
-        "📊 **TeleFlow System Status:**\n\n"
+        "⊙ **TeleFlow System Status:**\n\n"
         f"• **UserBot Engine:** {ub_status}\n"
         f"• **Uptime:** `{uptime}`\n"
         f"• **Active Rules:** `{active_count}` / `{len(rules)}`\n"
@@ -101,8 +102,8 @@ async def show_status(event):
         "*(Real-time)*"
     )
     buttons = [
-        [Button.inline("🔄 Refresh", b"menu:status")],
-        [Button.inline("🔙 Back",    b"menu:back")],
+        [Button.inline("↻ Refresh", b"menu:status")],
+        [Button.inline("◄ Back",    b"menu:back")],
     ]
     await event.edit(text, buttons=buttons)
 
@@ -117,13 +118,13 @@ async def show_source_chats(event, page: int = 0, dialogs=None):
     from core.client import client
 
     if dialogs is None:
-        await event.edit("🔄 *Loading chats from UserBot…*")
+        await event.edit("◔ *Loading chats from UserBot…*")
         try:
             dialogs = await client.get_dialogs()
         except Exception as e:
             await event.edit(
-                f"❌ **Failed to load chats:**\n`{e}`",
-                buttons=[[Button.inline("🔙 Back", b"menu:back")]]
+                f"✗ **Failed to load chats:**\n`{e}`",
+                buttons=[[Button.inline("◄ Back", b"menu:back")]]
             )
             return
 
@@ -132,8 +133,8 @@ async def show_source_chats(event, page: int = 0, dialogs=None):
 
     if not chats:
         await event.edit(
-            "📢 **No groups or channels found.**\n\nMake sure the UserBot has joined some chats.",
-            buttons=[[Button.inline("🔙 Back", b"menu:back")]]
+            "☰ **No groups or channels found.**\n\nMake sure the UserBot has joined some chats.",
+            buttons=[[Button.inline("◄ Back", b"menu:back")]]
         )
         return
 
@@ -144,24 +145,24 @@ async def show_source_chats(event, page: int = 0, dialogs=None):
 
     buttons = []
     for d in page_chats:
-        icon = "📣" if d.is_channel else "👥"
+        icon = "≡" if d.is_channel else "❖"
         name = (d.name or f"Chat {d.id}")[:35]
         buttons.append([Button.inline(f"{icon} {name}", f"chat_detail:{d.id}".encode())])
 
     navigation = []
     if page > 0:
-        navigation.append(Button.inline("⬅️ Previous", f"chats_page:{page - 1}".encode()))
+        navigation.append(Button.inline("◄ Previous", f"chats_page:{page - 1}".encode()))
     if page < total_pages - 1:
-        navigation.append(Button.inline("Next ➡️", f"chats_page:{page + 1}".encode()))
+        navigation.append(Button.inline("Next ►", f"chats_page:{page + 1}".encode()))
     if navigation:
         buttons.append(navigation)
 
-    buttons.append([Button.inline("🔙 Back", b"menu:back")])
+    buttons.append([Button.inline("◄ Back", b"menu:back")])
 
     text = (
-        f"📢 **Select a Chat to Manage**\n\n"
+        f"☰ **Select a Chat to Manage**\n\n"
         f"Showing `{start + 1}-{min(start + CHAT_PAGE_SIZE, count)}` of `{count}` chats\n"
-        f"📄 **Page {page + 1}/{total_pages}**"
+        f"▤ **Page {page + 1}/{total_pages}**"
     )
     await event.edit(text, buttons=buttons)
 
@@ -176,7 +177,7 @@ async def show_chat_detail(event, source_id: int):
     plain_rules  = get_replacements(source_id, None)
     regex_rules  = get_regex_rules(source_id)
     regex_on     = is_regex_enabled(source_id)
-    regex_status = f"🟢 ON ({len(regex_rules)} rules)" if regex_on else f"🔴 OFF ({len(regex_rules)} rules)"
+    regex_status = f"● ON ({len(regex_rules)} rules)" if regex_on else f"○ OFF ({len(regex_rules)} rules)"
 
     all_rules = get_forward_rules()
     targets = [t for s, t, _ in all_rules if s == source_id]
@@ -187,17 +188,17 @@ async def show_chat_detail(event, source_id: int):
     targets_str = ", ".join(target_names) if target_names else "_none_"
 
     text = (
-        f"📣 **{src_name}**\n"
+        f"☰ **{src_name}**\n"
         f"   ID: `{source_id}`\n\n"
-        f"📌 **Plain Replacements:** `{len(plain_rules)}`\n"
-        f"🔧 **Regex Rules:** {regex_status}\n"
-        f"🎯 **Targets:** {targets_str}\n"
+        f"✎ **Plain Replacements:** `{len(plain_rules)}`\n"
+        f"§ **Regex Rules:** {regex_status}\n"
+        f"◎ **Targets:** {targets_str}\n"
     )
     buttons = [
-        [Button.inline("✏️ Plain Replacements", f"chat_plain:{source_id}".encode())],
-        [Button.inline("🔧 Regex Rules",         f"chat_regex:{source_id}".encode())],
-        [Button.inline("📋 Forward Targets",     f"chat_targets:{source_id}".encode())],
-        [Button.inline("🔙 Back",                b"menu:chats_src")],
+        [Button.inline("✎ Plain Replacements", f"chat_plain:{source_id}".encode())],
+        [Button.inline("§ Regex Rules",         f"chat_regex:{source_id}".encode())],
+        [Button.inline("❐ Forward Targets",     f"chat_targets:{source_id}".encode())],
+        [Button.inline("◄ Back",                b"menu:chats_src")],
     ]
     await event.edit(text, buttons=buttons)
 
@@ -209,7 +210,7 @@ async def show_plain_rules(event, source_id: int):
     src_name = await get_chat_name(client, source_id)
     rules = get_replacements(source_id, None)
 
-    text = f"✏️ **Plain Replacements — {src_name}**\n\n"
+    text = f"✎ **Plain Replacements — {src_name}**\n\n"
     buttons = []
 
     if not rules:
@@ -217,15 +218,15 @@ async def show_plain_rules(event, source_id: int):
     else:
         for idx, rule in enumerate(rules, 1):
             find, replace = rule[0], rule[1]
-            text += f"`{idx}.` `{find}` ➡️ `{replace}`\n"
+            text += f"`{idx}.` `{find}` → `{replace}`\n"
             find_b64 = _encode(find)
             buttons.append([
-                Button.inline(f"🗑️ Remove #{idx}: \"{find[:20]}\"",
+                Button.inline(f"⊘ Remove #{idx}: \"{{{find[:20]}}}\"",
                               f"plain_del:{source_id}:{find_b64}".encode())
             ])
 
-    buttons.append([Button.inline("➕ Add Plain Rule",  f"plain_add_start:{source_id}".encode())])
-    buttons.append([Button.inline("🔙 Back",            f"chat_detail:{source_id}".encode())])
+    buttons.append([Button.inline("⊕ Add Plain Rule",  f"plain_add_start:{source_id}".encode())])
+    buttons.append([Button.inline("◄ Back",            f"chat_detail:{source_id}".encode())])
     await event.edit(text, buttons=buttons)
 
 
@@ -236,11 +237,11 @@ async def show_regex_rules(event, source_id: int):
     src_name  = await get_chat_name(client, source_id)
     rules     = get_regex_rules(source_id)
     regex_on  = is_regex_enabled(source_id)
-    toggle_lbl = "🔴 Disable Regex" if regex_on else "🟢 Enable Regex"
-    status_str = "🟢 **ON**" if regex_on else "🔴 **OFF**"
+    toggle_lbl = "○ Disable Regex" if regex_on else "● Enable Regex"
+    status_str = "● **ON**" if regex_on else "○ **OFF**"
 
     text = (
-        f"🔧 **Regex Rules — {src_name}**\n"
+        f"§ **Regex Rules — {src_name}**\n"
         f"Status: {status_str}\n\n"
     )
     buttons = []
@@ -249,15 +250,15 @@ async def show_regex_rules(event, source_id: int):
         text += "_No regex rules yet._\n"
     else:
         for idx, (name, pat, repl) in enumerate(rules, 1):
-            text += f"`{idx}.` **{name}**\n   `{pat}` ➡️ `{repl}`\n\n"
+            text += f"`{idx}.` **{name}**\n   `{pat}` → `{repl}`\n\n"
             buttons.append([
-                Button.inline(f"🗑️ Delete {name}",
+                Button.inline(f"⊘ Delete {{{name}}}",
                               f"regex_del:{source_id}:{name}".encode())
             ])
 
     buttons.append([Button.inline(toggle_lbl,          f"regex_toggle:{source_id}".encode())])
-    buttons.append([Button.inline("➕ Add Regex Rule",  f"regex_add_start:{source_id}".encode())])
-    buttons.append([Button.inline("🔙 Back",            f"chat_detail:{source_id}".encode())])
+    buttons.append([Button.inline("⊕ Add Regex Rule",  f"regex_add_start:{source_id}".encode())])
+    buttons.append([Button.inline("◄ Back",            f"chat_detail:{source_id}".encode())])
     await event.edit(text, buttons=buttons)
 
 
@@ -269,7 +270,7 @@ async def show_targets(event, source_id: int):
     all_rules = get_forward_rules()
     targets   = [(t, active) for s, t, active in all_rules if s == source_id]
 
-    text = f"📋 **Forward Targets — {src_name}**\n\nSelect a target to manage its header/footer or remove it:\n\n"
+    text = f"❐ **Forward Targets — {src_name}**\n\nSelect a target to manage its header/footer or remove it:\n\n"
     buttons = []
 
     if not targets:
@@ -277,15 +278,15 @@ async def show_targets(event, source_id: int):
     else:
         for idx, (t_id, active) in enumerate(targets, 1):
             t_name = await get_chat_name(client, t_id)
-            status = "🟢" if active else "🔴"
+            status = "●" if active else "○"
             text += f"`{idx}.` {status} **{t_name}** (`{t_id}`)\n"
             buttons.append([
-                Button.inline(f"🎯 {t_name[:20]} Detail",
+                Button.inline(f"◎ {t_name[:20]} Detail",
                               f"target_detail:{source_id}:{t_id}".encode())
             ])
 
-    buttons.append([Button.inline("➕ Add Target", f"target_add_start:{source_id}".encode())])
-    buttons.append([Button.inline("🔙 Back", f"chat_detail:{source_id}".encode())])
+    buttons.append([Button.inline("⊕ Add Target", f"target_add_start:{source_id}".encode())])
+    buttons.append([Button.inline("◄ Back", f"chat_detail:{source_id}".encode())])
     await event.edit(text, buttons=buttons)
 
 
@@ -300,21 +301,21 @@ async def show_target_detail(event, source_id: int, target_id: int):
     plain_rules     = get_replacements(source_id, target_id)
     regex_rules     = get_regex_rules(source_id)
     regex_on        = is_regex_enabled(source_id)
-    regex_status    = "🟢 ON" if regex_on else "🔴 OFF"
+    regex_status    = "● ON" if regex_on else "○ OFF"
 
     from database.database import get_media_filters
     filters = get_media_filters(source_id, target_id)
-    filter_icons = {k: "🟢" if v else "🔴" for k, v in filters.items()}
+    filter_icons = {k: "●" if v else "○" for k, v in filters.items()}
 
     text = (
-        f"🔗 **Forwarding Link Details**\n\n"
-        f"📣 **Source:** {src_name} (`{source_id}`)\n"
-        f"🎯 **Target:** {tgt_name} (`{target_id}`)\n\n"
-        f"📝 **Header:** `{header or 'None'}`\n"
-        f"📝 **Footer:** `{footer or 'None'}`\n\n"
-        f"✏️ **Per-Target Replacements:** `{len(plain_rules)}`\n"
-        f"🔧 **Regex Rules:** {regex_status} (`{len(regex_rules)}` rules)\n\n"
-        f"⚙️ **Media Filters:**\n"
+        f"⇔ **Forwarding Link Details**\n\n"
+        f"◆ **Source:** {src_name} (`{source_id}`)\n"
+        f"◎ **Target:** {tgt_name} (`{target_id}`)\n\n"
+        f"¶ **Header:** `{header or 'None'}`\n"
+        f"¶ **Footer:** `{footer or 'None'}`\n\n"
+        f"✎ **Per-Target Replacements:** `{len(plain_rules)}`\n"
+        f"§ **Regex Rules:** {regex_status} (`{len(regex_rules)}` rules)\n\n"
+        f"◈ **Media Filters:**\n"
         f"  Text {filter_icons['text']}  Sticker {filter_icons['sticker']}  "
         f"Photo {filter_icons['photo']}  Audio {filter_icons['audio']}\n"
         f"  Video {filter_icons['video']}  GIF {filter_icons['gif']}  "
@@ -323,18 +324,18 @@ async def show_target_detail(event, source_id: int, target_id: int):
 
     buttons = [
         [
-            Button.inline("📝 Set Header", f"header_set_start:{source_id}:{target_id}".encode()),
-            Button.inline("🗑️ Clear Header", f"header_clear:{source_id}:{target_id}".encode())
+            Button.inline("¶ Set Header", f"header_set_start:{source_id}:{target_id}".encode()),
+            Button.inline("⊘ Clear Header", f"header_clear:{source_id}:{target_id}".encode())
         ],
         [
-            Button.inline("📝 Set Footer", f"footer_set_start:{source_id}:{target_id}".encode()),
-            Button.inline("🗑️ Clear Footer", f"footer_clear:{source_id}:{target_id}".encode())
+            Button.inline("¶ Set Footer", f"footer_set_start:{source_id}:{target_id}".encode()),
+            Button.inline("⊘ Clear Footer", f"footer_clear:{source_id}:{target_id}".encode())
         ],
-        [Button.inline("✏️ Per-Target Replacements", f"tgt_replace:{source_id}:{target_id}".encode())],
-        [Button.inline("🔧 Regex Rules",             f"chat_regex:{source_id}".encode())],
-        [Button.inline("⚙️ Media Filters",           f"mf_show:{source_id}:{target_id}".encode())],
-        [Button.inline("❌ Delete Target Link",      f"target_link_del:{source_id}:{target_id}".encode())],
-        [Button.inline("🔙 Back",                    f"chat_targets:{source_id}".encode())],
+        [Button.inline("✎ Per-Target Replacements", f"tgt_replace:{source_id}:{target_id}".encode())],
+        [Button.inline("§ Regex Rules",             f"chat_regex:{source_id}".encode())],
+        [Button.inline("◈ Media Filters",           f"mf_show:{source_id}:{target_id}".encode())],
+        [Button.inline("✗ Delete Target Link",      f"target_link_del:{source_id}:{target_id}".encode())],
+        [Button.inline("◄ Back",                    f"chat_targets:{source_id}".encode())],
     ]
     await event.edit(text, buttons=buttons)
 
@@ -348,7 +349,7 @@ async def show_target_replacements(event, source_id: int, target_id: int):
     tgt_name = await get_chat_name(client, target_id)
     target_rules = get_target_specific_replacements(source_id, target_id)
 
-    text = f"✏️ **Per-Target Replacements**\n📣 {src_name} → 🎯 {tgt_name}\n\n"
+    text = f"✎ **Per-Target Replacements**\n◆ {src_name} → ◎ {tgt_name}\n\n"
     buttons = []
 
     if not target_rules:
@@ -356,17 +357,17 @@ async def show_target_replacements(event, source_id: int, target_id: int):
     else:
         for idx, rule in enumerate(target_rules, 1):
             find, replace = rule[0], rule[1]
-            text += f"`{idx}.` `{find}` ➡️ `{replace}`\n"
+            text += f"`{idx}.` `{find}` → `{replace}`\n"
             find_b64 = _encode(find)
             buttons.append([
                 Button.inline(
-                    f"🗑️ Remove #{idx}: \"{find[:20]}\"",
+                    f"⊘ Remove #{idx}: \"{{{find[:20]}}}\"",
                     f"tgt_replace_del:{source_id}:{target_id}:{find_b64}".encode()
                 )
             ])
 
-    buttons.append([Button.inline("➕ Add Rule",  f"tgt_replace_add:{source_id}:{target_id}".encode())])
-    buttons.append([Button.inline("🔙 Back",      f"target_detail:{source_id}:{target_id}".encode())])
+    buttons.append([Button.inline("⊕ Add Rule",  f"tgt_replace_add:{source_id}:{target_id}".encode())])
+    buttons.append([Button.inline("◄ Back",      f"target_detail:{source_id}:{target_id}".encode())])
     await event.edit(text, buttons=buttons)
 
 
@@ -378,7 +379,7 @@ async def show_super_users(event):
     from database.database import get_super_users
     users = get_super_users()
     
-    text = "👑 **Super Users Management**\n\nAuthorized users:\n"
+    text = "♛ **Super Users Management**\n\nAuthorized users:\n"
     buttons = []
     
     if not users:
@@ -387,38 +388,38 @@ async def show_super_users(event):
         for u in users:
             text += f"• `{u}`\n"
             buttons.append([
-                Button.inline(f"🗑️ Deauthorize {u}", f"su_remove:{u}".encode())
+                Button.inline(f"⊘ Deauthorize {u}", f"su_remove:{u}".encode())
             ])
             
-    buttons.append([Button.inline("➕ Add Super User", b"su_add_start")])
-    buttons.append([Button.inline("🔙 Back", b"menu:back")])
+    buttons.append([Button.inline("⊕ Add Super User", b"su_add_start")])
+    buttons.append([Button.inline("◄ Back", b"menu:back")])
     await event.edit(text, buttons=buttons)
 
 
 # ─── show_chats (existing – Chat IDs list) ───────────────────────────────────
 
 async def show_chats(event):
-    await event.edit("🔄 *Fetching chat list from UserBot…*")
+    await event.edit("◔ *Fetching chat list from UserBot…*")
     from core.client import client
     try:
         dialogs = await client.get_dialogs()
         channels_list, groups_list = [], []
         for d in dialogs:
             if d.is_channel:
-                channels_list.append(f"📣 **{d.name}**\n   ↳ ID: `{d.id}`")
+                channels_list.append(f"☰ **{d.name}**\n   ↳ ID: `{d.id}`")
             elif d.is_group:
-                groups_list.append(f"👥 **{d.name}**\n   ↳ ID: `{d.id}`")
+                groups_list.append(f"❖ **{d.name}**\n   ↳ ID: `{d.id}`")
 
-        text = "📢 **UserBot Connected Chats:**\n\n💎 **Channels/Supergroups:**\n"
+        text = "☰ **UserBot Connected Chats:**\n\n☰ **Channels/Supergroups:**\n"
         text += "\n".join(channels_list[:15]) if channels_list else "_None found_"
-        text += "\n\n✨ **Groups:**\n"
+        text += "\n\n❖ **Groups:**\n"
         text += "\n".join(groups_list[:15]) if groups_list else "_None found_"
         if len(channels_list) > 15 or len(groups_list) > 15:
             text += "\n\n*(Showing top 15 each — more exist)*"
     except Exception as err:
-        text = f"❌ **Failed to fetch dialogs:**\n`{err}`"
+        text = f"✗ **Failed to fetch dialogs:**\n`{err}`"
 
-    await event.edit(text, buttons=[[Button.inline("🔙 Back", b"menu:back")]])
+    await event.edit(text, buttons=[[Button.inline("◄ Back", b"menu:back")]])
 
 
 def register(bot_client):
@@ -440,7 +441,7 @@ def register(bot_client):
 
     async def process_callback(event):
         if not await is_bot_owner(event):
-            await event.answer("⚠️ Unauthorized!", alert=True)
+            await event.answer("▲ Unauthorized!", alert=True)
             return
 
         data = event.data  # bytes
@@ -450,7 +451,7 @@ def register(bot_client):
         # user could promote others through this menu.
         if data in (b"menu:super_users", b"su_add_start") or data.startswith(b"su_remove:"):
             if not await is_owner(event):
-                await event.answer("⚠️ Only the owner can manage Super Users!", alert=True)
+                await event.answer("▲ Only the owner can manage Super Users!", alert=True)
                 return
 
         # ── Main menu ──────────────────────────────────────────────────────
@@ -485,7 +486,7 @@ def register(bot_client):
             from database.database import remove_super_user
             user_id = int(data.decode().split(":")[1])
             success = remove_super_user(user_id)
-            await event.answer("🗑️ Super User removed!" if success else "❌ Failed.", alert=not success)
+            await event.answer("⊘ Super User removed!" if success else "✗ Failed.", alert=not success)
             await show_super_users(event)
 
         # ── Forward rule delete (existing pattern) ─────────────────────────
@@ -494,9 +495,9 @@ def register(bot_client):
             src_id, tgt_id = int(parts[1]), int(parts[2])
             success = remove_forward_rule(src_id, tgt_id)
             if success:
-                await event.answer("🗑️ Rule deleted!", alert=False)
+                await event.answer("⊘ Rule deleted!", alert=False)
             else:
-                await event.answer("❌ Failed to delete.", alert=True)
+                await event.answer("✗ Failed to delete.", alert=True)
             await show_active_rules(event)
 
         # ── Chat detail ────────────────────────────────────────────────────
@@ -514,7 +515,7 @@ def register(bot_client):
             source_id = int(parts[1])
             find_text = _decode(parts[2])
             success = remove_replacement(source_id, None, find_text)
-            await event.answer("🗑️ Rule removed!" if success else "❌ Not found.", alert=not success)
+            await event.answer("⊘ Rule removed!" if success else "✗ Not found.", alert=not success)
             await show_plain_rules(event, source_id)
 
         elif data.startswith(b"plain_add_start:"):
@@ -531,7 +532,7 @@ def register(bot_client):
             source_id = int(data.decode().split(":", 1)[1])
             current = is_regex_enabled(source_id)
             set_regex_enabled(source_id, not current)
-            state = "🟢 ENABLED" if not current else "🔴 DISABLED"
+            state = "● ENABLED" if not current else "○ DISABLED"
             await event.answer(f"Regex {state}!", alert=False)
             await show_regex_rules(event, source_id)
 
@@ -541,7 +542,7 @@ def register(bot_client):
             rule_name  = parts[2]
             success = remove_regex_rule(source_id, rule_name)
             await event.answer(
-                f"🗑️ '{rule_name}' deleted!" if success else "❌ Not found.",
+                f"⊘ '{rule_name}' deleted!" if success else "✗ Not found.",
                 alert=not success
             )
             await show_regex_rules(event, source_id)
@@ -580,7 +581,7 @@ def register(bot_client):
             target_id = int(parts[2])
             _, footer, _, footer_ents_json = get_header_footer(source_id, target_id)
             success = set_header_footer(source_id, target_id, None, footer, None, footer_ents_json)
-            await event.answer("🗑️ Header cleared!" if success else "❌ Failed.", alert=not success)
+            await event.answer("⊘ Header cleared!" if success else "✗ Failed.", alert=not success)
             await show_target_detail(event, source_id, target_id)
 
         elif data.startswith(b"footer_set_start:"):
@@ -596,7 +597,7 @@ def register(bot_client):
             target_id = int(parts[2])
             header, _, header_ents_json, _ = get_header_footer(source_id, target_id)
             success = set_header_footer(source_id, target_id, header, None, header_ents_json, None)
-            await event.answer("🗑️ Footer cleared!" if success else "❌ Failed.", alert=not success)
+            await event.answer("⊘ Footer cleared!" if success else "✗ Failed.", alert=not success)
             await show_target_detail(event, source_id, target_id)
 
         elif data.startswith(b"target_link_del:"):
@@ -604,7 +605,7 @@ def register(bot_client):
             source_id = int(parts[1])
             target_id = int(parts[2])
             success = remove_forward_rule(source_id, target_id)
-            await event.answer("🗑️ Forward link deleted!" if success else "❌ Failed.", alert=not success)
+            await event.answer("⊘ Forward link deleted!" if success else "✗ Failed.", alert=not success)
             await show_targets(event, source_id)
 
         # ── Media Filters ──────────────────────────────────────────────────
@@ -624,7 +625,7 @@ def register(bot_client):
             current = get_media_filters(source_id, target_id).get(media_type, 1)
             new_val = not bool(current)
             set_media_filter(source_id, target_id, media_type, new_val)
-            state = "🟢 ON" if new_val else "🔴 OFF"
+            state = "● ON" if new_val else "○ OFF"
             await event.answer(f"{media_type} → {state}", alert=False)
             from assistant.media_filter_menu import show_media_filters
             await show_media_filters(event, source_id, target_id)
@@ -642,7 +643,7 @@ def register(bot_client):
             target_id = int(parts[2])
             find_text = _decode(parts[3])
             success = remove_replacement(source_id, target_id, find_text)
-            await event.answer("🗑️ Rule removed!" if success else "❌ Not found.", alert=not success)
+            await event.answer("⊘ Rule removed!" if success else "✗ Not found.", alert=not success)
             await show_target_replacements(event, source_id, target_id)
 
         elif data.startswith(b"tgt_replace_add:"):

@@ -39,7 +39,7 @@ async def perform_join(client, invite_input):
         hash_val = match.group(1)
         logger.info(f"UserBot joining private chat via hash: {hash_val}")
         await client(ImportChatInviteRequest(hash_val))
-        return "✅ **Successfully joined private chat!**"
+        return "✓ **Successfully joined private chat!**"
     else:
         # Public username or public link
         username = invite_input
@@ -50,4 +50,4 @@ async def perform_join(client, invite_input):
             
         logger.info(f"UserBot joining public chat: {username}")
         await client(JoinChannelRequest(username))
-        return f"✅ **Successfully joined public chat:** `{username}`"
+        return f"✓ **Successfully joined public chat:** `{username}`"

@@ -24,10 +24,10 @@ async def start_platform():
                 notify_id = config.OWNER_ID if config.OWNER_ID else "me"
                 await temp_bot.send_message(
                     notify_id,
-                    f"⚠️ **TeleFlow Critical Alert!**\n\n"
+                    f"▲ **TeleFlow Critical Alert!**\n\n"
                     f"Database connection failed and the platform has stopped.\n"
                     f"Local SQLite fallback is disabled.\n\n"
-                    f"❌ **Error:** `{db_err}`"
+                    f"✗ **Error:** `{db_err}`"
                 )
                 await temp_bot.disconnect()
             # Or try notifying via UserBot String Session
@@ -39,10 +39,10 @@ async def start_platform():
                 notify_id = config.OWNER_ID if config.OWNER_ID else "me"
                 await temp_client.send_message(
                     notify_id,
-                    f"⚠️ **TeleFlow Critical Alert!**\n\n"
+                    f"▲ **TeleFlow Critical Alert!**\n\n"
                     f"Database connection failed and the platform has stopped.\n"
                     f"Local SQLite fallback is disabled.\n\n"
-                    f"❌ **Error:** `{db_err}`"
+                    f"✗ **Error:** `{db_err}`"
                 )
                 await temp_client.disconnect()
         except Exception as notify_err:
@@ -107,11 +107,11 @@ async def start_platform():
             logger.warning(f"Entity cache warmup for forward rules failed: {warm_all_err}")
 
         notify_id = config.OWNER_ID if config.OWNER_ID else "me"
-        bot_info = f"\n🤖 **Assistant Bot:** @{bot_me.username}" if bot_me else ""
+        bot_info = f"\n▣ **Assistant Bot:** @{bot_me.username}" if bot_me else ""
         startup_text = (
-            "🚀 **TeleFlow successfully started!**\n\n"
-            f"👤 **UserBot Account:** {me.first_name} (@{me.username or ''})\n"
-            f"🆔 **ID:** `{me.id}`"
+            "✓ **TeleFlow successfully started!**\n\n"
+            f"♙ **UserBot Account:** {me.first_name} (@{me.username or ''})\n"
+            f"№ **ID:** `{me.id}`"
             f"{bot_info}"
         )
         

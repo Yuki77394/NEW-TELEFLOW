@@ -11,4 +11,4 @@ def register(client):
         msg = await respond(event, "Calculating latency...")
         end = time.time()
         latency = round((end - start) * 1000)
-        await edit_or_reply(msg, f"**Pong!** ⚡\nLatency: `{latency}ms`", event)
+        await edit_or_reply(msg, f"◷ **Pong!**\nLatency: `{latency}ms`", event)

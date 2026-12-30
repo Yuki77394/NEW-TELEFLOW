@@ -14,7 +14,7 @@ def register(client):
         phone = me.phone or "Private"
         
         response = (
-            "👤 **UserBot Account Info**\n\n"
+            "♙ **UserBot Account Info**\n\n"
             f"• **Name:** {first_name} {last_name}\n"
             f"• **Username:** {username}\n"
             f"• **User ID:** `{me.id}`\n"

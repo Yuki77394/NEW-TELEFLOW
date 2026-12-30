@@ -3,8 +3,8 @@ regex_conversation.py
 ─────────────────────
 Conversation wizards for the Assistant Bot:
 
-  • Regex rule add wizard  (called from inline button "➕ Add Regex Rule")
-  • Plain replacement add wizard (called from inline "➕ Add Plain Rule")
+  • Regex rule add wizard  (called from inline button "⊕ Add Regex Rule")
+  • Plain replacement add wizard (called from inline "⊕ Add Plain Rule")
   • The existing Add-Forward-Rule wizard (join + source/target) is kept in
     conversation.py — this module only handles the new rule wizards.
 
@@ -18,7 +18,8 @@ State dict format:
   }
 """
 
-from telethon import events, Button
+from telethon import events
+from core.typography import Button
 from assistant.menu import is_bot_owner, MAIN_MENU_BUTTONS
 from database.database import (
     add_replacement, add_regex_rule,
@@ -41,10 +42,10 @@ async def plain_add_start(event, source_id: int):
     user_id = event.sender_id
     conversations[user_id] = {"step": "plain_find", "source_id": source_id}
     await event.edit(
-        "✏️ **Add Plain Replacement — Step 1/2**\n\n"
+        "✎ **Add Plain Replacement — Step 1/2**\n\n"
         "Send the **text to find** (exact match, case-sensitive).\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
@@ -53,11 +54,11 @@ async def regex_add_start(event, source_id: int):
     user_id = event.sender_id
     conversations[user_id] = {"step": "regex_name", "source_id": source_id}
     await event.edit(
-        "🔧 **Add Regex Rule — Step 1/3**\n\n"
+        "§ **Add Regex Rule — Step 1/3**\n\n"
         "Send a **rule name** (e.g. `re1_regex`, `links_rule`).\n"
         "Names must be unique per chat.\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
@@ -66,10 +67,10 @@ async def target_add_start(event, source_id: int):
     user_id = event.sender_id
     conversations[user_id] = {"step": "target_only", "source_id": source_id}
     await event.edit(
-        "🎯 **Add Target Chat**\n\n"
+        "◎ **Add Target Chat**\n\n"
         "Send the **Target Channel/Group ID or @username** to link to this source.\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
@@ -78,12 +79,12 @@ async def header_set_start(event, source_id: int, target_id: int):
     user_id = event.sender_id
     conversations[user_id] = {"step": "header_text", "source_id": source_id, "target_id": target_id}
     await event.edit(
-        "📝 **Set Header**\n\n"
+        "¶ **Set Header**\n\n"
         "Send the **header text** or **forward a message** to use as header.\n"
         "Supports Markdown and premium custom emojis.\n"
         "Use `\\n` in your text to insert a real newline.\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
@@ -92,12 +93,12 @@ async def footer_set_start(event, source_id: int, target_id: int):
     user_id = event.sender_id
     conversations[user_id] = {"step": "footer_text", "source_id": source_id, "target_id": target_id}
     await event.edit(
-        "📝 **Set Footer**\n\n"
+        "¶ **Set Footer**\n\n"
         "Send the **footer text** or **forward a message** to use as footer.\n"
         "Supports Markdown and premium custom emojis.\n"
         "Use `\\n` in your text to insert a real newline.\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
@@ -106,10 +107,10 @@ async def superuser_add_start(event):
     user_id = event.sender_id
     conversations[user_id] = {"step": "superuser_add"}
     await event.edit(
-        "👑 **Add Super User**\n\n"
+        "♛ **Add Super User**\n\n"
         "Send the **User ID or @username** of the user you want to authorize as a Super User.\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
@@ -122,29 +123,29 @@ async def tgt_plain_add_start(event, source_id: int, target_id: int):
         "target_id": target_id,   # non-None = per-target rule
     }
     await event.edit(
-        "✏️ **Add Per-Target Replacement — Step 1/2**\n\n"
+        "✎ **Add Per-Target Replacement — Step 1/2**\n\n"
         "Send the **text to find** (exact match, case-sensitive).\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
 # ─── Existing join-chat entry point (unchanged) ─────────────────────────────
 
 async def join_chat_start(event):
-    """Called by callbacks.py when user clicks 🚪 Join Chat."""
+    """Called by callbacks.py when user clicks ⊕ Join Chat."""
     if not await is_bot_owner(event):
         return
     user_id = event.sender_id
     conversations[user_id] = {"step": "join"}
     await event.edit(
-        "🚪 **Join Channel / Group**\n\n"
+        "⊕ **Join Channel / Group**\n\n"
         "Send the **invite link** or **@username** for the UserBot to join.\n\n"
         "**Examples:**\n"
         "• Public: `@my_channel`\n"
         "• Private: `https://t.me/+AbCdEfGh`\n\n"
         "_(or /cancel to abort)_",
-        buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+        buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
     )
 
 
@@ -159,10 +160,10 @@ def register(bot_client):
         user_id = event.sender_id
         conversations[user_id] = {"step": "source"}
         await event.edit(
-            "➕ **Add Forwarding Rule — Step 1/2**\n\n"
+            "⊕ **Add Forwarding Rule — Step 1/2**\n\n"
             "Send the **Source Channel ID or @username**.\n\n"
             "_(or /cancel to abort)_",
-            buttons=[[Button.inline("❌ Cancel", b"add:cancel")]]
+            buttons=[[Button.inline("⊗ Cancel", b"add:cancel")]]
         )
 
     # ── Conversation message handler ──────────────────────────────────────
@@ -187,7 +188,7 @@ def register(bot_client):
         if text.lower() in ("/cancel", "cancel"):
             conversations.pop(user_id, None)
             await event.respond(
-                "❌ **Cancelled.**",
+                "⊗ **Cancelled.**",
                 buttons=MAIN_MENU_BUTTONS
             )
             return
@@ -199,7 +200,7 @@ def register(bot_client):
         # JOIN wizard
         # ══════════════════════════════════════════════════════════════════
         if step == "join":
-            status_msg = await event.respond("🔄 *Joining chat…*")
+            status_msg = await event.respond("◔ *Joining chat…*")
             try:
                 from core.client import client
                 from core.utils import perform_join
@@ -211,7 +212,7 @@ def register(bot_client):
                 )
             except Exception as e:
                 await status_msg.edit(
-                    f"❌ **Failed to join!**\nError: `{e}`\n\n"
+                    f"✗ **Failed to join!**\nError: `{e}`\n\n"
                     "_Fix the link/username and try again, or send /cancel._"
                 )
 
@@ -219,7 +220,7 @@ def register(bot_client):
         # FORWARD RULE wizard  (source → target)
         # ══════════════════════════════════════════════════════════════════
         elif step == "source":
-            status_msg = await event.respond("🔄 *Resolving source…*")
+            status_msg = await event.respond("◔ *Resolving source…*")
             try:
                 from core.client import client
                 from commands.channel_manager import resolve_chat
@@ -230,18 +231,18 @@ def register(bot_client):
                 state["source_raw"] = text
                 state["step"]       = "target"
                 await status_msg.edit(
-                    f"✅ **Source:** {source_name} (`{source_id}`)\n\n"
+                    f"✓ **Source:** {source_name} (`{source_id}`)\n\n"
                     "Now send the **Target Channel ID or @username**.\n\n"
                     "_(or /cancel to abort)_"
                 )
             except Exception as e:
                 await status_msg.edit(
-                    f"❌ **Could not resolve source!**\nError: `{e}`\n\n"
+                    f"✗ **Could not resolve source!**\nError: `{e}`\n\n"
                     "_Try again or /cancel._"
                 )
 
         elif step == "target":
-            status_msg = await event.respond("🔄 *Resolving target…*")
+            status_msg = await event.respond("◔ *Resolving target…*")
             try:
                 from core.client import client
                 from commands.channel_manager import resolve_chat
@@ -255,20 +256,20 @@ def register(bot_client):
                 conversations.pop(user_id, None)
                 if success:
                     await status_msg.edit(
-                        "🎉 **Forwarding Rule Created!**\n\n"
-                        f"🔹 **Source:** {source_name} (`{source_id}`)\n"
-                        f"🔸 **Target:** {target_name} (`{target_id}`)\n\n"
-                        "TeleFlow will now forward messages in real-time. 🚀",
+                        "✓ **Forwarding Rule Created!**\n\n"
+                        f"◆ **Source:** {source_name} (`{source_id}`)\n"
+                        f"◎ **Target:** {target_name} (`{target_id}`)\n\n"
+                        "TeleFlow will now forward messages in real-time.",
                         buttons=MAIN_MENU_BUTTONS
                     )
                 else:
                     await status_msg.edit(
-                        "❌ **Database error!** Could not save the rule.",
+                        "✗ **Database error!** Could not save the rule.",
                         buttons=MAIN_MENU_BUTTONS
                     )
             except Exception as e:
                 await status_msg.edit(
-                    f"❌ **Could not resolve target!**\nError: `{e}`\n\n"
+                    f"✗ **Could not resolve target!**\nError: `{e}`\n\n"
                     "_Try again or /cancel._"
                 )
 
@@ -277,12 +278,12 @@ def register(bot_client):
         # ══════════════════════════════════════════════════════════════════
         elif step == "plain_find":
             if not text:
-                await event.respond("⚠️ Please send the text to find, or /cancel.")
+                await event.respond("▲ Please send the text to find, or /cancel.")
                 return
             state["find_text"] = text
             state["step"]      = "plain_replace"
             await event.respond(
-                f"✏️ **Add Plain Replacement — Step 2/2**\n\n"
+                f"✎ **Add Plain Replacement — Step 2/2**\n\n"
                 f"Find text: `{text}`\n\n"
                 f"Now send the **replacement text** (what it should become).\n"
                 f"You can also **forward a message** — its text/caption (with premium emojis) will be used.\n"
@@ -311,31 +312,31 @@ def register(bot_client):
                 if target_id:
                     # Per-target rule — go back to per-target replacements page
                     await event.respond(
-                        f"✅ **Per-Target rule saved!**\n\n"
+                        f"✓ **Per-Target rule saved!**\n\n"
                         f"• Find: `{find_text}`\n"
                         f"• Replace: `{replace_text}`",
                         buttons=[
-                            [Button.inline("✏️ View Rules",
+                            [Button.inline("✎ View Rules",
                                            f"tgt_replace:{source_id}:{target_id}".encode())],
-                            [Button.inline("🔙 Main Menu", b"menu:back")],
+                            [Button.inline("◄ Main Menu", b"menu:back")],
                         ]
                     )
                 else:
                     # Source-level (global) rule
                     await event.respond(
-                        f"✅ **Plain rule saved!**\n\n"
+                        f"✓ **Plain rule saved!**\n\n"
                         f"• Find: `{find_text}`\n"
                         f"• Replace: `{replace_text}`\n\n"
                         f"Source ID: `{source_id}`",
                         buttons=[
-                            [Button.inline("✏️ View Plain Rules",
+                            [Button.inline("✎ View Plain Rules",
                                            f"chat_plain:{source_id}".encode())],
-                            [Button.inline("🔙 Main Menu", b"menu:back")],
+                            [Button.inline("◄ Main Menu", b"menu:back")],
                         ]
                     )
             else:
                 await event.respond(
-                    "❌ **Failed to save rule.** Try again.",
+                    "✗ **Failed to save rule.** Try again.",
                     buttons=MAIN_MENU_BUTTONS
                 )
 
@@ -345,13 +346,13 @@ def register(bot_client):
         elif step == "regex_name":
             if not text or " " in text:
                 await event.respond(
-                    "⚠️ Rule name must be a **single word** (no spaces), e.g. `re1_regex`.\nTry again or /cancel."
+                    "▲ Rule name must be a **single word** (no spaces), e.g. `re1_regex`.\nTry again or /cancel."
                 )
                 return
             state["rule_name"] = text
             state["step"]      = "regex_pat"
             await event.respond(
-                f"🔧 **Add Regex Rule — Step 2/3**\n\n"
+                f"§ **Add Regex Rule — Step 2/3**\n\n"
                 f"Rule name: `{text}`\n\n"
                 f"Send the **regex pattern**.\n"
                 f"Examples:\n"
@@ -366,7 +367,7 @@ def register(bot_client):
             ok, err = safe_regex.validate_pattern(text)
             if not ok:
                 await event.respond(
-                    f"❌ **Invalid regex pattern:** `{text}`\n"
+                    f"✗ **Invalid regex pattern:** `{text}`\n"
                     f"Error: `{err}`\n\n"
                     "_Fix it and try again, or /cancel._"
                 )
@@ -374,7 +375,7 @@ def register(bot_client):
             state["pattern"] = text
             state["step"]    = "regex_repl"
             await event.respond(
-                f"🔧 **Add Regex Rule — Step 3/3**\n\n"
+                f"§ **Add Regex Rule — Step 3/3**\n\n"
                 f"Rule name: `{state['rule_name']}`\n"
                 f"Pattern: `{text}`\n\n"
                 f"Send the **replacement text** (e.g. `@myUsername`).\n\n"
@@ -394,27 +395,27 @@ def register(bot_client):
                 regex_on = is_regex_enabled(source_id)
                 rules    = get_regex_rules(source_id)
                 note = (
-                    "\n\n✅ Regex is **already ON** for this chat."
+                    "\n\n✓ Regex is **already ON** for this chat."
                     if regex_on
-                    else f"\n\n⚠️ Regex is currently **OFF** for this chat.\n"
-                         f"Tap **🟢 Enable Regex** in the Regex Rules menu to activate it."
+                    else f"\n\n▲ Regex is currently **OFF** for this chat.\n"
+                         f"Tap **● Enable Regex** in the Regex Rules menu to activate it."
                 )
                 await event.respond(
-                    f"✅ **Regex rule saved!**\n\n"
+                    f"✓ **Regex rule saved!**\n\n"
                     f"• Name: `{rule_name}`\n"
                     f"• Pattern: `{pattern}`\n"
                     f"• Replacement: `{replacement}`\n"
                     f"• Total rules for this chat: `{len(rules)}`"
                     f"{note}",
                     buttons=[
-                        [Button.inline("🔧 View Regex Rules",
+                        [Button.inline("§ View Regex Rules",
                                        f"chat_regex:{source_id}".encode())],
-                        [Button.inline("🔙 Main Menu", b"menu:back")],
+                        [Button.inline("◄ Main Menu", b"menu:back")],
                     ]
                 )
             else:
                 await event.respond(
-                    "❌ **Failed to save regex rule.** Try again.",
+                    "✗ **Failed to save regex rule.** Try again.",
                     buttons=MAIN_MENU_BUTTONS
                 )
 
@@ -422,7 +423,7 @@ def register(bot_client):
         # TARGET ONLY wizard (linked to a known source)
         # ══════════════════════════════════════════════════════════════════
         elif step == "target_only":
-            status_msg = await event.respond("🔄 *Resolving target…*")
+            status_msg = await event.respond("◔ *Resolving target…*")
             try:
                 from core.client import client
                 from commands.channel_manager import resolve_chat
@@ -436,23 +437,23 @@ def register(bot_client):
                 conversations.pop(user_id, None)
                 if success:
                     await status_msg.edit(
-                        "🎉 **Target Chat Linked Successfully!**\n\n"
-                        f"🔹 **Source:** {source_name} (`{source_id}`)\n"
-                        f"🔸 **Target:** {target_name} (`{target_id}`)\n\n"
-                        "TeleFlow will now forward messages. 🚀",
+                        "✓ **Target Chat Linked Successfully!**\n\n"
+                        f"◆ **Source:** {source_name} (`{source_id}`)\n"
+                        f"◎ **Target:** {target_name} (`{target_id}`)\n\n"
+                        "TeleFlow will now forward messages.",
                         buttons=[
-                            [Button.inline("📋 View Targets", f"chat_targets:{source_id}".encode())],
-                            [Button.inline("🔙 Main Menu", b"menu:back")]
+                            [Button.inline("❐ View Targets", f"chat_targets:{source_id}".encode())],
+                            [Button.inline("◄ Main Menu", b"menu:back")]
                         ]
                     )
                 else:
                     await status_msg.edit(
-                        "❌ **Database error!** Could not link the target.",
+                        "✗ **Database error!** Could not link the target.",
                         buttons=MAIN_MENU_BUTTONS
                     )
             except Exception as e:
                 await status_msg.edit(
-                    f"❌ **Could not resolve target!**\nError: `{e}`\n\n"
+                    f"✗ **Could not resolve target!**\nError: `{e}`\n\n"
                     "_Try again or /cancel._"
                 )
 
@@ -482,14 +483,14 @@ def register(bot_client):
             if success:
                 status_lbl = f"Header set: `{header_val}`" if header_val else "Header cleared."
                 await event.respond(
-                    f"✅ **{status_lbl}**\n\nSource: `{source_id}`\nTarget: `{target_id}`",
+                    f"✓ **{status_lbl}**\n\nSource: `{source_id}`\nTarget: `{target_id}`",
                     buttons=[
-                        [Button.inline("🔙 Back to Link", f"target_detail:{source_id}:{target_id}".encode())],
-                        [Button.inline("🔙 Main Menu", b"menu:back")]
+                        [Button.inline("◄ Back to Link", f"target_detail:{source_id}:{target_id}".encode())],
+                        [Button.inline("◄ Main Menu", b"menu:back")]
                     ]
                 )
             else:
-                await event.respond("❌ **Failed to update header.**", buttons=MAIN_MENU_BUTTONS)
+                await event.respond("✗ **Failed to update header.**", buttons=MAIN_MENU_BUTTONS)
 
         # ══════════════════════════════════════════════════════════════════
         # FOOTER TEXT wizard
@@ -517,20 +518,20 @@ def register(bot_client):
             if success:
                 status_lbl = f"Footer set: `{footer_val}`" if footer_val else "Footer cleared."
                 await event.respond(
-                    f"✅ **{status_lbl}**\n\nSource: `{source_id}`\nTarget: `{target_id}`",
+                    f"✓ **{status_lbl}**\n\nSource: `{source_id}`\nTarget: `{target_id}`",
                     buttons=[
-                        [Button.inline("🔙 Back to Link", f"target_detail:{source_id}:{target_id}".encode())],
-                        [Button.inline("🔙 Main Menu", b"menu:back")]
+                        [Button.inline("◄ Back to Link", f"target_detail:{source_id}:{target_id}".encode())],
+                        [Button.inline("◄ Main Menu", b"menu:back")]
                     ]
                 )
             else:
-                await event.respond("❌ **Failed to update footer.**", buttons=MAIN_MENU_BUTTONS)
+                await event.respond("✗ **Failed to update footer.**", buttons=MAIN_MENU_BUTTONS)
 
         # ══════════════════════════════════════════════════════════════════
         # SUPERUSER ADD wizard
         # ══════════════════════════════════════════════════════════════════
         elif step == "superuser_add":
-            status_msg = await event.respond("🔄 *Resolving user…*")
+            status_msg = await event.respond("◔ *Resolving user…*")
             try:
                 from core.client import client
                 from commands.channel_manager import resolve_chat
@@ -539,16 +540,16 @@ def register(bot_client):
                 conversations.pop(user_id, None)
                 if success:
                     await status_msg.edit(
-                        f"✅ **User authorized as Super User!**\n\nID: `{user_id_resolved}`",
+                        f"✓ **User authorized as Super User!**\n\nID: `{user_id_resolved}`",
                         buttons=[
-                            [Button.inline("👑 View Super Users", b"menu:super_users")],
-                            [Button.inline("🔙 Main Menu", b"menu:back")]
+                            [Button.inline("♛ View Super Users", b"menu:super_users")],
+                            [Button.inline("◄ Main Menu", b"menu:back")]
                         ]
                     )
                 else:
-                    await status_msg.edit("❌ **Database error!** Failed to add super user.", buttons=MAIN_MENU_BUTTONS)
+                    await status_msg.edit("✗ **Database error!** Failed to add super user.", buttons=MAIN_MENU_BUTTONS)
             except Exception as e:
                 await status_msg.edit(
-                    f"❌ **Could not resolve user!**\nError: `{e}`\n\n"
+                    f"✗ **Could not resolve user!**\nError: `{e}`\n\n"
                     "_Try again or /cancel._"
                 )

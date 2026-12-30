@@ -16,11 +16,11 @@ KINDS = ["text", "photo", "video", "gif", "document", "audio", "voice", "video_n
          "sticker", "poll", "contact", "location", "other"]
 
 KIND_LABELS = {
-    "text": "📝 Text", "photo": "🖼️ Photo", "video": "🎬 Video", "gif": "🎞️ GIF",
-    "document": "📄 Document", "audio": "🎵 Audio", "voice": "🎙️ Voice",
-    "video_note": "⭕ Round video", "sticker": "🎭 Sticker", "poll": "📊 Poll",
-    "contact": "👤 Contact", "location": "📍 Location", "other": "❔ Other",
-    "inline_btn": "🔘 Inline Buttons",
+    "text": "≡ Text", "photo": "❏ Photo", "video": "► Video", "gif": "∞ GIF",
+    "document": "▤ Document", "audio": "♪ Audio", "voice": "♫ Voice",
+    "video_note": "◯ Round video", "sticker": "❧ Sticker", "poll": "◉ Poll",
+    "contact": "♙ Contact", "location": "◎ Location", "other": "? Other",
+    "inline_btn": "▭ Inline Buttons",
 }
 
 # media_filters column for each kind (legacy 7 + X10 kinds)

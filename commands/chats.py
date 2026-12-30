@@ -6,7 +6,7 @@ def register(client):
     @client.on(events.NewMessage(pattern=r'^[./]chats$'))
     @authorized_only()
     async def chats_handler(event):
-        status_msg = await respond(event, "🔄 *Fetching chats and channels...*")
+        status_msg = await respond(event, "◔ *Fetching chats and channels...*")
         try:
             from core.client import client as userbot_client
             dialogs = await userbot_client.get_dialogs()
@@ -21,13 +21,13 @@ def register(client):
                     groups_list.append(f"• `{dialog.id}` - **{dialog.name}**")
             
             # Form response text
-            response = "📢 **Channels (Channels/Supergroups):**\n"
+            response = "☰ **Channels (Channels/Supergroups):**\n"
             if channels_list:
                 response += "\n".join(channels_list[:35])
             else:
                 response += "_No channels found_"
                 
-            response += "\n\n👥 **Groups:**\n"
+            response += "\n\n❖ **Groups:**\n"
             if groups_list:
                 response += "\n".join(groups_list[:35])
             else:
@@ -38,4 +38,4 @@ def register(client):
                 
             await edit_or_reply(status_msg, response, event)
         except Exception as e:
-            await edit_or_reply(status_msg, f"❌ **Failed to fetch chats!**\nError: `{e}`", event)
+            await edit_or_reply(status_msg, f"✗ **Failed to fetch chats!**\nError: `{e}`", event)

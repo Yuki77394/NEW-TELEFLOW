@@ -221,7 +221,7 @@ Security checks covered: unauthorized callback/message rejection (owner + super 
 
 **Installation / upgrade**
 
-1. Back up: dashboard → 🗄️ DB Dashboard → 📤 Backup (or copy `data/userbot.db`).
+1. Back up: dashboard → ▣ DB Dashboard → ⇈ Backup to Saved Msgs (or copy `data/userbot.db`).
 2. Replace the project files with this release (keep your `.env`, `data/`, `logs/`).
 3. `pip install -r requirements.txt` (one new dependency: `regex`).
 4. Start as before: `python3 bot.py` (Heroku/Procfile, Dockerfile and `heroku.yml` are unchanged).
@@ -232,7 +232,7 @@ Security checks covered: unauthorized callback/message rejection (owner + super 
 
 **Rollback:** restore the previous release and, if desired, the backup taken in step 1. The X10 tables/columns can stay (the old code ignores them); see §4 for explicit removal.
 
-**After upgrading:** open the Assistant Bot → 🛣️ Routes & Settings. Existing routes appear with their original behaviour (copy mode, no delay, source buttons kept + linked); edit/delete/reply/reaction sync stay on and **pin mirroring is now on by default** (migration v2, see §8). Configure new features per route as needed.
+**After upgrading:** open the Assistant Bot → ◆ Manage Routes. Existing routes appear with their original behaviour (copy mode, no delay, source buttons kept + linked); edit/delete/reply/reaction sync stay on and **pin mirroring is now on by default** (migration v2, see §8). Configure new features per route as needed.
 
 
 ---
@@ -246,3 +246,22 @@ Security checks covered: unauthorized callback/message rejection (owner + super 
 | 3 | Web-link replacement also replaced Telegram links | Telegram tags `https://t.me/…` as a plain URL entity; the classifier assigned every URL entity to "web" without looking at the covered text. | URL entities are classified by the text they cover (text links by their target URL); `telegram.dog` added; `telegra.ph` stays a web link. The three classes (`@mentions`, web, Telegram) are processed independently. | `modules/textproc.py`, `modules/filters.py` |
 
 Tests added/updated for this release: 20 (`tests/test_sync.py`, `tests/test_textproc.py`, `tests/test_database_x10.py`, `tests/test_scheduler_loopguard.py`, `tests/test_forwarder.py`). Pin and delete tests now build their events with Telethon's own `events.ChatAction.build()` / `events.MessageDeleted.build()` so the test cannot assume a different event semantics than the library produces. Suite: **140 passed**.
+
+---
+
+## 9. UI release (dashboard layout, bold small caps, Unicode symbols)
+
+**Scope:** visual changes only. No handler, callback data, database access, command pattern or forwarding/sync logic changed.
+
+| Area | Change | Files |
+|---|---|---|
+| `/start` | One message instead of two: `commands/start.py` no longer registers its welcome handler when an Assistant Bot exists (the dashboard in `assistant/menu.py` owns `/start`). Without a `BOT_TOKEN` there is no dashboard, so the welcome text still answers. | `commands/start.py`, `assistant/menu.py` |
+| Dashboard buttons | 7 → 6 buttons in 3 rows × 2: ◆ Manage Routes (`x10:routes:0`, formerly "Routes & Settings"), ◉ Statistics, ⊕ Join Chat, ⊙ System Status, ♛ Super Users, ▣ DB Dashboard. The "Manage Chats" button (`menu:chats_src`) is removed from the dashboard; its handlers and screens are untouched and the link-details page still opens from a route (✎ Text & Formatting → ¶ Header / Footer). | `assistant/menu.py` |
+| Caption ↔ button width | Captions of messages with inline buttons are widened with invisible em spaces to the widest button row (`typography.fit`), applied by `AssistantClient` to every such send/edit of the Assistant Bot. No visible text is added. | `core/typography.py`, `core/client.py` |
+| Bold small caps | Installed as the default parse mode of both clients. Telethon's Markdown parser runs first (so `**bold**`, `` `code` ``, links keep working exactly as before); the result is then converted to Unicode small capitals (the same glyphs as the forwarder's "Small caps" style) with a bold entity over everything that is not code. Code, URLs, `@mentions`, `/commands`, e-mails, hashtags, snake_case values and `{literal}` spans in button labels stay byte-exact; every glyph maps 1:1 so entity offsets never move; long messages stay under Telegram's 100-entity ceiling (one bold entity over the whole text instead of many). `unparse` is Telethon's own Markdown, so `message.text` of incoming messages — and with it forwarding and the wizards — is unchanged. Inline button labels (plain text in Telegram) get the small caps only. Forwarded messages are never affected: the forwarder passes an explicit parse mode and entities for every send. | `core/typography.py`, `core/client.py`, all `assistant/*.py` (`Button` import) |
+| Unicode symbols | Every decorative emoji in bot-generated text replaced by a plain (non-emoji) Unicode symbol chosen per meaning — ◆ routes/links, ◈ filters/settings, ▣ dashboard, ◉ statistics, ⊙ status, ♛ super users/owner, ♙ user/sender, ☰ channel, ❖ group, ⊕ add/join, ⊘ delete/remove, ⊖ clear all, ⊗ cancel, ↻ refresh, ↺ reset/restore, ◔ in progress, ▸ start/resume/active, ▮▮ pause, ■ stop, ● on, ○ off, ✓ success, ✗ error, ▲ warning, ∅ nothing yet, ✎ text, § regex rules, ¶ header/footer, ▦ media types, ▭ buttons, ❏ media, ⇄ forwarding, ⇌ synchronization, ⇊ clone/download, ⇈ backup/upload, ◄ back/previous, ► next. Kept as data: the Telegram reactions in `modules/auto_react.py` and the font tables in `modules/textproc.py`. | `bot.py`, `core/utils.py`, `commands/*.py`, `assistant/*.py`, `modules/media_types.py` |
+| Defect fixed on the way | **DB Dashboard** never opened (`NameError: x10_counts` in `show_db_overview`, introduced by the X10 release). Counts are now computed from the X10 collections; regression test added. | `assistant/db_dashboard.py` |
+
+Tests added: 23 (`tests/test_typography.py`, `tests/test_dashboard.py`). Suite: **163 passed** (two of them compare against the original archive and are skipped when it is not extracted).
+
+Known limits: Telegram has no small-caps or bold formatting for inline button labels, so labels are small caps only. Small caps are Unicode glyphs, not formatting: bot text is no longer case-sensitive searchable or case-preserving when copied (code spans, commands and mentions are untouched). Telegram clients decide the final bubble width; the padding removes the width mismatch but very narrow phones may still shorten long labels, as before. `_single_underscore_` / `*single_asterisk*` italics were never parsed by Telethon's Markdown and are unchanged.
