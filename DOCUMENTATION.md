@@ -51,19 +51,18 @@ migration notes, measurements and test results are in **[INTEGRATION_REPORT.md](
 ◆ Manage Routes   │ ◉ Statistics       ⊕ Join Chat   │ ⊙ System Status       ♛ Super Users │ ▣ DB Dashboard
 ```
 
-**◆ Manage Routes** → tap a route:
+**◆ Manage Routes** → tap a route. The hub message has four sections separated by a light dashed rule — route and status (`☰ Source`, `◎ Target`, active/paused · mode · delay), what is forwarded (filters, text/replacements/regex, header/footer, links, style), how it is delivered (source buttons, custom buttons, media replacement, sync) and the statistics — one short line per setting and no blank lines.
+
+Keyboard — 13 buttons: six rows of two, then one full-width row:
 
 ```
-Route hub  ── ▸ Resume / ▮▮ Pause, ◉ Statistics
- ├─ ⇄ Forwarding        mode (copy / native forward) · source buttons mode · delay
- ├─ ◈ Filters           media types (13 kinds) · keywords · senders · conditions (urls / tg links / buttons / caption)
- ├─ ✎ Text & Formatting @mentions / web / Telegram links keep-remove-replace · remove links · remove text · bold · small caps · fonts
- │                        + the original Replacements / Regex / Header-Footer screens
- ├─ ▭ Buttons           custom destination buttons (add / edit / delete / reorder) · source-button mode
- ├─ ⇌ Synchronization   edits · deletions · replies · pins · reactions
- ├─ ❏ Media Replace     per kind: set file / preview / remove
- ├─ ⇊ History Cloning   start (count) · progress · stop · resume · error report
- └─ ❐ Duplicate · ↺ Reset · ⊘ Delete (confirmed)
+ ▮▮ Pause / ▸ Resume  │ ◉ Statistics
+ ⇄ Forwarding         │ ◈ Filters
+ ✎ Text & Style       │ ▭ Buttons           links · style · replacements · regex · header/footer
+ ⇌ Sync               │ ❏ Media Replace     per kind: set file / preview / remove
+ ⇊ History Cloning    │ ⊘ Delete Route      cloning: start (count) · progress · stop · resume
+ ❐ Duplicate          │ ↺ Reset Settings
+ ◄ Routes (full width)
 ```
 
 **◉ Statistics** — totals, success rate and per-route figures for 7 / 30 / 365 days.
@@ -283,7 +282,7 @@ The Assistant Bot provides a touch-friendly interface via inline keyboards. Send
 *   **Super Users**: Add/remove authorized users who can control the Bot.
 *   **DB Dashboard**: Collection counts, record viewers and backup to Saved Messages.
 
-The former **Manage Chats** entry (chat picker → chat detail page) is no longer on the dashboard. Its screens are kept and still open from a route: **✎ Text & Formatting → ¶ Header / Footer** shows the same Forwarding Link Details page (header/footer, per-target replacements, regex rules, media filters).
+The former **Manage Chats** entry (chat picker → chat detail page) is no longer on the dashboard. Its screens are kept and still open from a route: **✎ Text & Style → ¶ Header / Footer** shows the same Forwarding Link Details page (header/footer, per-target replacements, regex rules, media filters).
 
 ### 5.2 Target Link Detail Page
 Clicking a source chat and selecting a configured target opens the **Forwarding Link Details** menu:

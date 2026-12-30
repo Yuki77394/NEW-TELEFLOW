@@ -265,3 +265,20 @@ Tests added/updated for this release: 20 (`tests/test_sync.py`, `tests/test_text
 Tests added: 23 (`tests/test_typography.py`, `tests/test_dashboard.py`). Suite: **163 passed** (two of them compare against the original archive and are skipped when it is not extracted).
 
 Known limits: Telegram has no small-caps or bold formatting for inline button labels, so labels are small caps only. Small caps are Unicode glyphs, not formatting: bot text is no longer case-sensitive searchable or case-preserving when copied (code spans, commands and mentions are untouched). Telegram clients decide the final bubble width; the padding removes the width mismatch but very narrow phones may still shorten long labels, as before. `_single_underscore_` / `*single_asterisk*` italics were never parsed by Telethon's Markdown and are unchanged.
+
+
+---
+
+## 10. Route hub redesign (message and keyboard)
+
+**Scope:** presentation of one screen — the route hub (`hub_view` / `_summary` in `assistant/x10_dashboard.py`). Callback actions, handlers, database access and all other screens are unchanged.
+
+| Area | Before | After |
+|---|---|---|
+| Message | 11 labelled lines that wrapped mid-list on phones; mixed separators; raw setting keys (`keep_links`, `nolinks`) | Four sections separated by a light dashed rule (route and status · what is forwarded · how it is delivered · statistics), one short line per setting, consistent `·` separators, human-readable values (`kept + links`, `no links · small caps`, `all on` / `off: pins`), no blank lines |
+| Keyboard | 8 rows (two single-button rows plus the back button) | Exactly 13 buttons: six rows of two, then the full-width ◄ Routes button. History Cloning and Delete Route share row 5. Actions and their order: rtpause/rtresume, stats, fwd, flt, txt, btn, sync, mrep, clone, rtdel, rtdup, rtreset, routes:0 |
+| Labels | "Text & Formatting" (clipped on narrow phones), "Synchronization", "Duplicate Route" | "Text & Style", "Sync", "Duplicate" |
+
+Tests added: 4 (`tests/test_dashboard.py`). Suite: **167 passed**.
+
+Not changed: the sub-screens (Forwarding, Filters, Text & Style, …) still show the route as one line `☰ source ➜ ◎ target`, which can wrap on narrow phones.

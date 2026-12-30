@@ -559,3 +559,79 @@ async def test_help_reference_keeps_every_command_clickable(fake_client, monkeyp
     assert len(ents) <= 100                                               # Telegram's entity ceiling
     assert code_spans(text) == code_spans(markdown.unparse(plain, ents))
     assert "/start" in plain and "@AsHackerassr" in plain                 # links/commands stay exact
+
+
+# ─── route hub: message layout and 13-button keyboard ───────────────────────
+
+HUB_ACTIONS = ["rtpause", "stats", "fwd", "flt", "txt", "btn", "sync", "mrep", "clone", "rtdel",
+               "rtdup", "rtreset"]
+
+
+def test_route_hub_keyboard_is_thirteen_buttons_in_seven_rows(sqlite_db):
+    populated()
+    rows = dash.hub_view(route_config.load_route(A, B))[1]
+    assert [len(row) for row in rows] == [2, 2, 2, 2, 2, 2, 1]          # six pairs + one full-width row
+    data = [button_data(b) for row in rows for b in row]
+    assert data == [f"x10:{action}:{A}:{B}" for action in HUB_ACTIONS] + ["x10:routes:0"]
+    assert len(set(data)) == 13                                          # none missing, none duplicated
+    row5 = [typography.small_caps(x) for x in ("⇊ History Cloning", "⊘ Delete Route")]
+    assert [b.text for b in rows[4]] == row5                             # share one row
+    assert button_data(rows[6][0]) == "x10:routes:0" and len(rows[6]) == 1
+    # a paused route offers Resume in the same slot
+    paused = dash.hub_view(route_config.load_route(A, C))[1]
+    assert button_data(paused[0][0]) == f"x10:rtresume:{A}:{C}" and [len(r) for r in paused] == [2, 2, 2, 2, 2, 2, 1]
+
+
+@pytest.mark.asyncio
+async def test_every_hub_button_still_opens_its_screen(bot):
+    populated()
+    for action in HUB_ACTIONS:
+        if action in ("rtdel", "rtreset", "rtdup"):
+            continue                                                     # covered by the confirmation tests
+        ev = FakeCallbackEvent(f"x10:{action}:{A}:{B}".encode(), sender_id=1)
+        await bot.trigger("CallbackQuery", ev)
+        assert ev.edits and not any(a[1] for a in ev.answers), action    # rendered, no error alert
+    ev = FakeCallbackEvent(b"x10:routes:0", sender_id=1)
+    await bot.trigger("CallbackQuery", ev)
+    assert "Forwarding Routes" in ev.edits[-1][0]                        # full-width back button
+
+
+def test_route_hub_message_is_sectioned_without_blank_lines(sqlite_db):
+    populated()
+    route = route_config.load_route(A, B)
+    text = dash.hub_view(route, ext.get_route_stats(A, B))[0]
+    lines = text.split("\n")
+    assert "" not in lines and not emoji_chars(text)
+    assert lines.count(dash._SECTION_RULE) == 3                           # identification | content | delivery | stats
+    assert lines[:4] == ["◆ **Route**", f"☰ Source  `{A}`", f"◎ Target  `{B}`", "▸ Active · **copy** · delay `20s`"]
+    assert lines[5:10] == [
+        "◈ Filters  must contain 1 · 1 blocked words · sender filter · URLs only",
+        "✎ Text  0 replacements · regex off",
+        "¶ Header  none · footer none",
+        "⇔ Links  @ keep · web replace · tg keep",
+        "Ⓐ Style  bold",
+    ]
+    assert lines[11:15] == ["▭ Source buttons  kept + links", "▭ Custom buttons  1",
+                            "❏ Media replace  photo", "⇌ Sync  all on"]
+    assert lines[-1] == "◉ 3 sent · 1 failed · 0 skipped"
+    plain, ents = typography.MODE.parse(text)                             # renders with every entity in place
+    assert not emoji_chars(plain) and len(ents) <= 100
+    assert [s for e, s in zip(ents, ents)] and code_spans(text) == [str(A), str(B), "20s"]
+
+
+def test_route_hub_message_states(sqlite_db):
+    populated()
+    ext.set_route_settings(A, B, {"mode": "forward", "sync": {"pin": False, "reaction": False},
+                                  "links": {"tg": "replace"}, "style": {"nolinks": True, "caps": True},
+                                  "src_buttons": "remove"})
+    ext.set_route_active(A, B, False)
+    text = dash.hub_view(route_config.load_route(A, B))[0]
+    lines = text.split("\n")
+    assert "▮▮ Paused · **forward** · delay `20s`" in lines
+    assert "⇌ Sync  off: pins, reactions" in lines                       # the deviating toggles are named
+    assert "⇔ Links  @ keep · web replace · tg replace" in lines
+    assert "Ⓐ Style  no links · bold · small caps" in lines           # populated() already enabled bold
+    assert "▭ Source buttons  removed" in lines
+    assert not text.endswith("skipped") and text.count(dash._SECTION_RULE) == 2   # no stats → no stats section
+    ext.set_route_settings(A, B, {"links": {"at": "replace", "web": "replace"}})
+    assert "⇔ Links  all replaced" in dash.hub_view(route_config.load_route(A, B))[0].split("\n")

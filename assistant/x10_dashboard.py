@@ -70,41 +70,76 @@ def _short(s, n=28):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
-def _summary(route, stats_totals=None):
-    st, kw, sd, lk, sy = (route.settings.get(k, {}) for k in ("style", "keywords", "senders", "links", "sync"))
-    mode = "Native forward" if route.mode == "forward" else "Copy"
-    filters = []
+# Hub message: sections of short lines, separated by a light dashed rule.
+_SECTION_RULE = "┈" * 16
+_SOURCE_BUTTON_MODES = {"keep_links": "kept + links", "keep": "kept",
+                        "links": "links only", "remove": "removed"}
+_STYLE_NAMES = {"nolinks": "no links", "notext": "no text", "bold": "bold", "caps": "small caps"}
+_CONDITION_NAMES = {"urls": "URLs", "tg_links": "TG links", "buttons": "buttons", "caption": "caption"}
+_SYNC_NAMES = {"edit": "edits", "delete": "deletions", "reply": "replies", "pin": "pins",
+               "reaction": "reactions"}
+
+
+def _filters_desc(route):
+    kw, sd = route.settings.get("keywords", {}), route.settings.get("senders", {})
     off = [k for k in FILTER_COLUMNS if not route.media_filters.get(k, 1)]
+    parts = []
     if off:
-        filters.append(f"{len(off)} types off")
+        parts.append(f"{len(off)} types off")
     if kw.get("need"):
-        filters.append(f"must contain {len(kw['need'])}")
+        parts.append(f"must contain {len(kw['need'])}")
     if kw.get("block"):
-        filters.append(f"{len(kw['block'])} blocked words")
+        parts.append(f"{len(kw['block'])} blocked words")
     if sd.get("allow") or sd.get("block"):
-        filters.append("sender filter")
-    conds = [k for k, v in route.settings.get("conditions", {}).items() if v != "any"]
-    if conds:
-        filters.append(", ".join(conds))
-    text = [
-        f"◆ **Route**\n{_route_header(route)}",
-        f"{'▸ Active' if route.active else '▮▮ Paused'} · **{mode}** · delay `{route.delay}s`",
-        "",
-        "◈ **Filters:** " + (", ".join(filters) or "none"),
-        f"✎ **Text:** {len(route.replacements)} replacements · regex {'on' if route.regex_active else 'off'}"
-        f" · header {'set' if route.header else '—'} · footer {'set' if route.footer else '—'}",
-        f"⇔ **Links:** @ {_link_desc(lk.get('at'))} · web {_link_desc(lk.get('web'))} · tg {_link_desc(lk.get('tg'))}",
-        f"Ⓐ **Style:** " + (", ".join(k for k in ("nolinks", "notext", "bold", "caps") if st.get(k)) or "original"),
-        f"▭ **Buttons:** {len(route.buttons)} custom · source: {route.settings.get('src_buttons', 'keep_links')}",
-        f"❏ **Media replaced:** " + (", ".join(r["media_kind"] for r in route.media_replacements) or "none"),
-        "⇌ **Sync:** " + " ".join(
-            f"{k} {_on(sy.get(k, _ext.ROUTE_DEFAULTS['sync'][k]))}"
-            for k in ("edit", "delete", "reply", "pin", "reaction")),
+        parts.append("sender filter")
+    conds = route.settings.get("conditions", {})
+    parts += [f"{_CONDITION_NAMES.get(k, k)} {v}" for k, v in conds.items() if v != "any"]
+    return " · ".join(parts)
+
+
+def _links_desc(lk):
+    modes = [_link_desc(lk.get(c)) for c in ("at", "web", "tg")]
+    if len(set(modes)) == 1:
+        return "all " + {"keep": "kept", "remove": "removed", "replace": "replaced"}[modes[0]]
+    return " · ".join(f"{c} {m}" for c, m in zip(("@", "web", "tg"), modes))
+
+
+def _sync_desc(sy):
+    defaults = _ext.ROUTE_DEFAULTS["sync"]
+    off = [name for key, name in _SYNC_NAMES.items() if not sy.get(key, defaults[key])]
+    if not off:
+        return "all on"
+    if len(off) == len(_SYNC_NAMES):
+        return "all off"
+    on = [name for name in _SYNC_NAMES.values() if name not in off]
+    return ("off: " + ", ".join(off)) if len(off) <= len(on) else ("on: " + ", ".join(on))
+
+
+def _summary(route, stats_totals=None):
+    """Route hub message: identification and status, what is forwarded, how it
+    is delivered, statistics — one short line per setting, no blank lines."""
+    st, lk, sy = (route.settings.get(k, {}) for k in ("style", "links", "sync"))
+    status = "▸ Active" if route.active else "▮▮ Paused"
+    sections = [
+        ["◆ **Route**",
+         f"☰ Source  `{route.source_id}`",
+         f"◎ Target  `{route.target_id}`",
+         f"{status} · **{'copy' if route.mode != 'forward' else 'forward'}** · delay `{route.delay}s`"],
+        ["◈ Filters  " + (_filters_desc(route) or "none"),
+         f"✎ Text  {len(route.replacements)} replacements · regex {'on' if route.regex_active else 'off'}",
+         f"¶ Header  {'set' if route.header else 'none'} · footer {'set' if route.footer else 'none'}",
+         "⇔ Links  " + _links_desc(lk),
+         "Ⓐ Style  " + (" · ".join(_STYLE_NAMES[k] for k in ("nolinks", "notext", "bold", "caps") if st.get(k))
+                         or "original")],
+        ["▭ Source buttons  " + _SOURCE_BUTTON_MODES.get(route.settings.get("src_buttons", "keep_links"), "kept"),
+         f"▭ Custom buttons  {len(route.buttons)}",
+         "❏ Media replace  " + (", ".join(r["media_kind"] for r in route.media_replacements) or "none"),
+         "⇌ Sync  " + _sync_desc(sy)],
     ]
     if stats_totals:
         t = stats_totals
-        text.append(f"◉ **Sent:** {t['sent']} · failed {t['failed']} · skipped {t['skipped']}")
-    return "\n".join(text)
+        sections.append([f"◉ {t['sent']} sent · {t['failed']} failed · {t['skipped']} skipped"])
+    return ("\n" + _SECTION_RULE + "\n").join("\n".join(lines) for lines in sections)
 
 
 def _link_desc(mode):
@@ -144,14 +179,15 @@ def hub_view(route, stats_totals=None):
     s, t = route.source_id, route.target_id
     text = _summary(route, stats_totals)
     pause = _b("▸ Resume" if not route.active else "▮▮ Pause", "rtresume" if not route.active else "rtpause", s, t)
+    # 13 buttons: six rows of two, then the full-width back button. Callback
+    # actions are unchanged; History Cloning and Delete Route share a row.
     rows = [
         [pause, _b("◉ Statistics", "stats", s, t)],
         [_b("⇄ Forwarding", "fwd", s, t), _b("◈ Filters", "flt", s, t)],
-        [_b("✎ Text & Formatting", "txt", s, t), _b("▭ Buttons", "btn", s, t)],
-        [_b("⇌ Synchronization", "sync", s, t), _b("❏ Media Replace", "mrep", s, t)],
-        [_b("⇊ History Cloning", "clone", s, t)],
-        [_b("❐ Duplicate Route", "rtdup", s, t), _b("↺ Reset Settings", "rtreset", s, t)],
-        [_b("⊘ Delete Route", "rtdel", s, t)],
+        [_b("✎ Text & Style", "txt", s, t), _b("▭ Buttons", "btn", s, t)],
+        [_b("⇌ Sync", "sync", s, t), _b("❏ Media Replace", "mrep", s, t)],
+        [_b("⇊ History Cloning", "clone", s, t), _b("⊘ Delete Route", "rtdel", s, t)],
+        [_b("❐ Duplicate", "rtdup", s, t), _b("↺ Reset Settings", "rtreset", s, t)],
         [_b("◄ Routes", "routes", 0)],
     ]
     return text, rows
